@@ -740,34 +740,40 @@ function buildHigherGovQueryUrl(method, query) {
   return `https://www.highergov.com/api-external/${method}/?${params.toString()}`;
 }
 
+// Waits between HigherGov intake attempts: six tries over about four minutes. HigherGov's
+// nginx answered 502 for longer than the old 4.5 seconds of retries on November 27 and
+// December 4, 2026, and each time the whole Friday run stopped. HIGHERGOV_RETRY_DELAYS_MS
+// (comma-separated milliseconds) exists only so tests can run without waiting.
+export function higherGovRetryDelays(value = process.env.HIGHERGOV_RETRY_DELAYS_MS) {
+  const delays = String(value || '').split(',').map((item) => Number.parseInt(item.trim(), 10));
+  return value && delays.every((delay) => Number.isFinite(delay) && delay >= 0)
+    ? delays
+    : [5000, 15000, 30000, 60000, 120000];
+}
+
 async function invokeHigherGov(method, query) {
   const url = buildHigherGovQueryUrl(method, query);
-  const attempts = 3;
-  let lastError = null;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+  const delays = higherGovRetryDelays();
+  for (let attempt = 1; ; attempt += 1) {
+    let error;
     try {
       const response = await fetch(url, { method: 'GET' });
       const text = await response.text();
-      if (!response.ok) {
-        const error = new Error(`HigherGov ${method} failed (HTTP ${response.status}): ${text.slice(0, 500)}`);
-        error.status = response.status;
-        throw error;
-      }
-      return JSON.parse(text);
-    } catch (error) {
-      lastError = error;
-      const status = Number(error?.status || 0);
-      const retriable = [429, 500, 502, 503, 504].includes(status);
-      if (attempt < attempts && retriable) {
-        const delay = 1500 * attempt;
-        process.stderr.write(`[weekly-rfp] HigherGov ${method} attempt ${attempt} failed (${status || 'network'}), retrying in ${delay}ms\n`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        continue;
-      }
-      throw error;
+      if (response.ok) return JSON.parse(text);
+      error = new Error(`HigherGov ${method} failed (HTTP ${response.status}): ${text.slice(0, 500)}`);
+      error.status = response.status;
+    } catch (fetchError) {
+      // fetch rejects with a TypeError on DNS, TLS and connection failures, which are as
+      // temporary as a 502. Anything else (bad JSON, a code bug) is not retried.
+      if (!(fetchError instanceof TypeError)) throw fetchError;
+      error = new Error(`HigherGov ${method} failed (network: ${fetchError.cause?.code || fetchError.message})`);
     }
+    const retriable = !error.status || [429, 500, 502, 503, 504].includes(error.status);
+    if (!retriable || attempt > delays.length) throw error;
+    const delay = delays[attempt - 1];
+    process.stderr.write(`[weekly-rfp] HigherGov ${method} attempt ${attempt} failed (${error.status || 'network'}), retrying in ${delay}ms\n`);
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  throw lastError;
 }
 
 async function getHigherGovDayCount(config, day) {
@@ -790,14 +796,24 @@ async function getHigherGovDayRecords(config, day) {
   let lastPage = 0;
   process.stderr.write(`[weekly-rfp] intake day ${day} start\n`);
 
+  let error = null;
+
   while (page <= 50) {
-    const resp = await invokeHigherGov('opportunity', {
-      search_id: config.searchId,
-      source_type: config.sourceType,
-      captured_date: day,
-      page_size: pageSize,
-      page_number: page,
-    });
+    let resp;
+    try {
+      resp = await invokeHigherGov('opportunity', {
+        search_id: config.searchId,
+        source_type: config.sourceType,
+        captured_date: day,
+        page_size: pageSize,
+        page_number: page,
+      });
+    } catch (pageError) {
+      // Out of retries: keep the pages already read and let the caller skip the rest of
+      // the day. fullyDrained stays false, so the intake state won't count the day done.
+      error = pageError;
+      break;
+    }
     if (count === null) {
       count = Number.parseInt(resp?.meta?.pagination?.count || '0', 10) || 0;
     }
@@ -825,7 +841,8 @@ async function getHigherGovDayRecords(config, day) {
     pages,
     served: byKey.size,
     fetched,
-    fullyDrained: pages !== null && lastPage >= pages,
+    fullyDrained: !error && pages !== null && lastPage >= pages,
+    error,
   };
 }
 
@@ -1031,6 +1048,10 @@ export async function runHigherGovIntake() {
   let totalFetched = 0;
   // Listings the prefilter drops never become candidates; the weekly audit still lists them.
   const dropped = [];
+  // Days HigherGov still failed on after every retry. The run carries on with the other
+  // days. The intake state stops moving at the first of these, so next week's run starts
+  // there again; the seen list keeps the later days' listings from becoming candidates twice.
+  const skippedDays = [];
 
   await fs.mkdir(PORTAL_CANDIDATES_DIR, { recursive: true });
 
@@ -1039,7 +1060,12 @@ export async function runHigherGovIntake() {
     daysFetched.push(day);
     const dr = await getHigherGovDayRecords(config, day);
     totalFetched += dr.fetched;
-    process.stderr.write(`[weekly-rfp] intake day ${day} done: ${dr.served} served / ${dr.count ?? 'unknown'} total\n`);
+    if (dr.error) {
+      skippedDays.push({ day, served: dr.served, error: dr.error.message.slice(0, 200) });
+      process.stderr.write(`[weekly-rfp] intake day ${day} skipped after retries (${dr.served} listing(s) read before the failure); next week's run will fetch it again: ${dr.error.message.slice(0, 200)}\n`);
+    } else {
+      process.stderr.write(`[weekly-rfp] intake day ${day} done: ${dr.served} served / ${dr.count ?? 'unknown'} total\n`);
+    }
     for (const record of dr.records) {
       const versionKey = normalizeText(recordString(record, 'version_key'));
       if (versionKey && seenVersions.has(versionKey)) {
@@ -1073,7 +1099,7 @@ export async function runHigherGovIntake() {
         if (!replay) await appendHigherGovSeenRow(versionKey, recordString(record, 'opp_key'), recordString(record, 'captured_date')).catch(() => null);
       }
     }
-    if (dr.fullyDrained && !replay) {
+    if (dr.fullyDrained && !replay && !skippedDays.length) {
       state.days[day] = { fetched: dr.served, count: dr.count };
       state.highWaterCapturedDate = day;
       state.searchId = config.searchId;
@@ -1082,7 +1108,14 @@ export async function runHigherGovIntake() {
     current = addUtcDays(current, 1);
   }
 
+  // Every day failed: HigherGov is down, not flaky. Stop here so the wrapper sends its
+  // "didn't finish" notice instead of a Friday email that says no RFPs came in.
+  if (daysFetched.length && skippedDays.length === daysFetched.length) {
+    throw new Error(`HigherGov intake failed on every day from ${daysFetched[0]} to ${daysFetched.at(-1)}: ${skippedDays.at(-1).error}`);
+  }
+
   return {
+    skippedDays,
     pass: totalPass,
     killed: totalKilled,
     dropped,
@@ -1645,7 +1678,7 @@ async function main() {
   }
 
   const intake = await runHigherGovIntake();
-  process.stderr.write(`[weekly-rfp] intake done: ${intake.pass} pass, ${intake.fetched} fetched across ${intake.daysFetched.length} day(s)\n`);
+  process.stderr.write(`[weekly-rfp] intake done: ${intake.pass} pass, ${intake.fetched} fetched across ${intake.daysFetched.length} day(s)${intake.skippedDays.length ? `; skipped ${intake.skippedDays.map((skip) => skip.day).join(', ')}` : ''}\n`);
   const candidatePaths = await loadPortalCandidates().catch(() => []);
   process.stderr.write(`[weekly-rfp] candidates on disk: ${candidatePaths.length}\n`);
 
