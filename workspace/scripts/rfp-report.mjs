@@ -499,7 +499,9 @@ export function buildResults({ runDate, week, entries, intake = {} }) {
     || (b.rankScore ?? -1) - (a.rankScore ?? -1) || a.title.localeCompare(b.title));
   const counts = Object.fromEntries(Object.keys(TIER_ORDER).map(tier => [tier, entries.filter(entry => entry.tier === tier).length]));
   return { runDate, week, total: entries.length, counts,
-    intake: { fetched: intake.fetched ?? null, passed: intake.pass ?? null, days: intake.daysFetched?.length ?? null }, entries: sorted };
+    intake: { fetched: intake.fetched ?? null, passed: intake.pass ?? null, days: intake.daysFetched?.length ?? null,
+      // HigherGov days the intake gave up on; next week's run fetches them again.
+      skippedDays: (intake.skippedDays || []).map(skip => skip.day) }, entries: sorted };
 }
 
 // The plain short name people would use, for the code-built email and Telegram text.
