@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import zlibModule from 'node:zlib';
 import { extractDocumentText } from '../workspace/scripts/document-text.mjs';
 
 const TYPED_PAGE = 'Proposals are due no later than 2:00 P.M. on October 23, 2026.';
@@ -13,12 +14,13 @@ const TYPED_PAGE = 'Proposals are due no later than 2:00 P.M. on October 23, 202
 const OCR_PAGE = 'https://www.bidnetdirect.com/illinois/madisoncounty no later than 2:00 P.M., Friday, October 23"4 2026.';
 
 // Stands in for pdftotext and ocrmypdf. `direct` is pdftotext on the original file,
-// `afterOcr` is pdftotext on the file ocrmypdf wrote.
-function pdfTools({ direct, afterOcr = '', ocr = { ok: true, stdout: '' }, source = 'scan.pdf' }) {
+// `afterOcr` is pdftotext on the file ocrmypdf wrote, `layout` is any pdftotext -layout run.
+function pdfTools({ direct, afterOcr = '', ocr = { ok: true, stdout: '' }, source = 'scan.pdf', layout = { ok: true, stdout: '' } }) {
   const calls = [];
   const run = async (command, args) => {
-    calls.push(command);
+    calls.push(args[0] === '-layout' ? `${command} -layout ${args[1] === source ? 'original' : 'ocr'}` : command);
     if (command === 'ocrmypdf') return ocr;
+    if (args[0] === '-layout') return layout;
     return args[0] === source ? direct : { ok: true, stdout: afterOcr };
   };
   return { run, calls };
@@ -31,17 +33,35 @@ test('a typed PDF is read from its text layer without OCR', async () => {
   assert.equal(extraction.method, 'text-layer');
   assert.equal(extraction.pages, 2);
   assert.equal(extraction.ocrPages, 0);
-  assert.deepEqual(calls, ['pdftotext']);
+  assert.deepEqual(calls, ['pdftotext', 'pdftotext -layout original']);
+  assert.equal('layoutText' in extraction, false, 'no layout text when -layout gives nothing');
+});
+
+// Plain pdftotext writes a two-column table as its labels, then its values; the deadline
+// check paired "Proposals Due" with the issue date (Newport News, December 11, 2026).
+test('a PDF also carries its -layout text, which keeps table rows on one line, for the deadline check', async () => {
+  const plain = 'Title:\nIssue Date:\nProposals Due:\n\nIT PROFESSIONAL AND TECHNOLOGY SERVICES\nDecember 2, 2026\nJanuary 11, 2027 at 5:00 pm\f';
+  const layout = 'Title:           IT PROFESSIONAL AND TECHNOLOGY SERVICES\nIssue Date:      December 2, 2026\nProposals Due:   January 11, 2027 at 5:00 pm\f';
+  const { run } = pdfTools({ direct: { ok: true, stdout: plain }, layout: { ok: true, stdout: layout } });
+  const extraction = await extractDocumentText('scan.pdf', { run });
+  assert.equal(extraction.text, plain.trim(), 'the scorer still reads the plain text');
+  assert.equal(extraction.layoutText, layout.trim());
+
+  const failed = pdfTools({ direct: { ok: true, stdout: plain }, layout: { ok: false, stdout: '' } });
+  const withoutLayout = await extractDocumentText('scan.pdf', { run: failed.run });
+  assert.equal(withoutLayout.status, 'extracted', 'a failed -layout run never costs the document');
+  assert.equal('layoutText' in withoutLayout, false);
 });
 
 test('a scanned PDF is read by OCR and marked as OCR text', async () => {
-  const { run, calls } = pdfTools({ direct: { ok: true, stdout: '\f\f' }, afterOcr: `${OCR_PAGE}\f${OCR_PAGE}\f` });
+  const { run, calls } = pdfTools({ direct: { ok: true, stdout: '\f\f' }, afterOcr: `${OCR_PAGE}\f${OCR_PAGE}\f`, layout: { ok: true, stdout: `${OCR_PAGE}\f` } });
   const extraction = await extractDocumentText('scan.pdf', { run });
   assert.equal(extraction.status, 'extracted');
   assert.equal(extraction.method, 'ocr');
   assert.equal(extraction.ocrPages, 2);
   assert.match(extraction.text, /October 23"4 2026/);
-  assert.deepEqual(calls, ['pdftotext', 'ocrmypdf', 'pdftotext']);
+  assert.deepEqual(calls, ['pdftotext', 'ocrmypdf', 'pdftotext', 'pdftotext -layout ocr']);
+  assert.equal(extraction.layoutText, OCR_PAGE, 'layout text comes from the OCR copy');
 });
 
 test('a PDF with typed and scanned pages reports how many pages came from OCR', async () => {
@@ -129,6 +149,49 @@ test('Word and Excel files report a missing python3 instead of an empty document
 });
 
 const hasPython = spawnSync('python3', ['--version']).status === 0;
+// Windows installs Python as `python`; the VM has `python3`. The job always calls python3.
+const pythonCommand = ['python3', 'python'].find(command => /^Python 3\./.test(spawnSync(command, ['--version'], { encoding: 'utf8' }).stdout || ''));
+const withPython = (command, args) => new Promise(resolve => {
+  const child = spawnSync(command === 'python3' ? pythonCommand : command, args, { encoding: 'utf8' });
+  resolve(child.status === 0 ? { ok: true, stdout: child.stdout } : { ok: false, stdout: '', missing: Boolean(child.error) });
+});
+
+// A .docx holding only word/document.xml, stored uncompressed: enough for the DOCX script.
+function docxBytes(bodyXml) {
+  const { crc32 } = zlibModule;
+  const name = Buffer.from('word/document.xml');
+  const data = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}</w:body></w:document>`);
+  const crc = crc32(data);
+  const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+  central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28);
+  const centralStart = local.length + name.length + data.length;
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(centralStart, 16);
+  return Buffer.concat([local, name, data, central, name, end]);
+}
+
+// Shaped like the December 2026 Miami University and Philadelphia RFPs: Word split
+// "January 5, 2027" across runs, and the schedule is a two-column table.
+test('a Word document keeps split words whole, paragraphs on their own lines, and each table row on one line', { skip: !pythonCommand && 'python is not installed' }, async () => {
+  const run = (...texts) => texts.map(text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`).join('');
+  const row = (...cells) => `<w:tr>${cells.map(cell => `<w:tc><w:p>${run(cell)}</w:p></w:tc>`).join('')}</w:tr>`;
+  const body = `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>${run('Proposals', ' Due:')}<w:r><w:tab/></w:r>${run('January 5, 202', '7')}</w:p>`
+    + `<w:p>${run('Line one')}<w:r><w:br/></w:r>${run('line two')}</w:p>`
+    + `<w:tbl>${row('January 22, 2027, 5:00 PM', 'Submit Proposals')}${row('March 8, 2027', 'Notice of Intent to Contract')}</w:tbl>`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'document-text-test-'));
+  try {
+    const file = path.join(dir, 'rfp.docx');
+    await fs.writeFile(file, docxBytes(body));
+    const extraction = await extractDocumentText(file, { run: withPython });
+    assert.equal(extraction.status, 'extracted');
+    assert.equal(extraction.method, 'docx');
+    assert.equal(extraction.text, 'Proposals Due:\tJanuary 5, 2027\nLine one\nline two\nJanuary 22, 2027, 5:00 PM \tSubmit Proposals \t\nMarch 8, 2027 \tNotice of Intent to Contract');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 // Shaped like an SF City Partner event export: ISO-8859-15 declared but UTF-8 curly
 // quotes written, inline <B>/<Font> cells, the event header repeated on every tab,

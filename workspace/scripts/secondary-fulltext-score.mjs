@@ -206,7 +206,7 @@ async function fetchAndExtract(candidate, config, apiKey) {
     if (!extracted) continue;
     // Re-classify with the text: agencies often name the RFP after the project.
     Object.assign(row, classifyDocumentRecord({ file_name: row.source_file_name || row.local_file_name, text: extracted }));
-    documents.push({ name: row.local_file_name || row.source_file_name, text: extracted });
+    documents.push({ name: row.local_file_name || row.source_file_name, text: extracted, ...(extraction.layoutText ? { layoutText: extraction.layoutText } : {}) });
   }
   // Downloaded files are not proof that the solicitation was read. Apply the weekly
   // job's check: a readable solicitation and no missing or unreadable required document.

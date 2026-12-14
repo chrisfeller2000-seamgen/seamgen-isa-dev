@@ -1571,7 +1571,8 @@ export async function extractManifestEvidence(manifest, resourcesDir, { cache = 
         continue;
       }
     }
-    documents.push({ file: row.local_file_name || row.source_file_name, text });
+    // layoutText (PDFs only) is for the deadline check; the scorer reads text.
+    documents.push({ file: row.local_file_name || row.source_file_name, text, ...(extraction.layoutText ? { layoutText: extraction.layoutText } : {}) });
     if (!primaryDocument && row.role === 'solicitation') primaryDocument = row;
   }
   const completeness = evaluateDocumentCompleteness({ manifest: rows });
