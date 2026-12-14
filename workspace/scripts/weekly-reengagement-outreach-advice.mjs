@@ -2079,6 +2079,11 @@ function isClosedWonDealRow(row = {}) {
 }
 
 async function selectReengagementCompanies({ runDate, leadSnapshot, testOnly = false }) {
+  const exclusionConfig = JSON.parse(await fs.readFile(path.join(WORKSPACE, 'scripts', 'reengagement-exclusions.json'), 'utf8'));
+  if (!Array.isArray(exclusionConfig.companies) || exclusionConfig.companies.some((entry) => !/^\d+$/.test(String(entry.companyId || '')))) {
+    throw new Error('Invalid re-engagement company exclusions; aborting report.');
+  }
+  const excludedCompanyIds = new Set(exclusionConfig.companies.map((entry) => String(entry.companyId)));
   const skipSowLookup = String(process.env.REENGAGEMENT_SKIP_SOW_LOOKUP || '').trim() === '1';
   const debugCompany = cleanText(process.env.REENGAGEMENT_DEBUG_COMPANY || '').toLowerCase();
   const scanStart = monthsAgoIsoDate(60, parseDate(runDate) || new Date());
@@ -2089,6 +2094,7 @@ async function selectReengagementCompanies({ runDate, leadSnapshot, testOnly = f
     if (!isClosedWonDealRow(row)) continue;
     const companyId = String(row.labels['Company'] || '').trim();
     if (!/^\d+$/.test(companyId)) continue;
+    if (excludedCompanyIds.has(companyId)) continue;
     if (!companyGroups.has(companyId)) {
       companyGroups.set(companyId, {
         companyId,
