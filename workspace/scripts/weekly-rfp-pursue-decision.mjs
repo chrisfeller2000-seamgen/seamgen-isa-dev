@@ -92,7 +92,7 @@ export function reportWeek(runDate, weekOf = process.env.RFP_REPORT_WEEK_OF) {
   return weekNumber(new Date((weekOf && isoDate(weekOf)) || runDate));
 }
 
-async function withTimeout(promise, timeoutMs, label = 'operation') {
+export async function withTimeout(promise, timeoutMs, label = 'operation') {
   let timeoutId;
   const timeout = new Promise((_, reject) => {
     timeoutId = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);

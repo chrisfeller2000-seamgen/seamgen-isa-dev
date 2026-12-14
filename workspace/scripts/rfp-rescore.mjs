@@ -19,8 +19,12 @@
 //
 // What it does: the same listing and full-text scoring calls as the Friday job, from the
 // listing in candidate.md and the documents already saved in the RFP's resources/ folder.
-// What it never does: download documents, read the agency posting, create Drive folders,
-// look up HubSpot, or post to Telegram.
+// When --apply puts in a Strong Pursue, it also does the Friday job's Drive step for it:
+// reuse or create the RFP's folder under the favorable-RFP folder and upload the agency
+// documents it doesn't have yet. Below Strong Pursue nothing goes to Drive. Step 1 never
+// touches Drive, so looking at a rescore changes nothing outside the VM.
+// What it never does: download documents, read the agency posting, look up HubSpot, or
+// post to Telegram.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,9 +34,9 @@ import {
 } from './rfp-report.mjs';
 import { createModelOutageGuard, createOpenClawJudge } from './rfp-scoring-judgment.mjs';
 import {
-  cleanName, driveFolderUrl, extractManifestEvidence, findLocalResourcesDir, incompleteDocumentsState, persistCandidateState,
-  preliminaryState, readPortalCandidate, scoreCandidateFromText, scoreMetadataCandidate, sendPursueMessage, shouldFetchDocuments,
-  validatedScoreState,
+  cleanName, driveFolderUrl, extractManifestEvidence, findLocalResourcesDir, incompleteDocumentsState, mirrorLocalResourcesToDrive,
+  persistCandidateState, preliminaryState, readPortalCandidate, resolveRfpFolderId, scoreCandidateFromText, scoreMetadataCandidate,
+  sendPursueMessage, shouldFetchDocuments, validatedScoreState, withTimeout,
 } from './weekly-rfp-pursue-decision.mjs';
 
 const WORKSPACE = process.env.WORKSPACE_DIR || '/home/azureuser/.openclaw/workspace';
@@ -40,6 +44,10 @@ const REPORT_DIR = path.join(WORKSPACE, 'reports', 'new-rfp-qualification');
 const CANDIDATES_DIR = path.join(WORKSPACE, 'RFP-pipeline', 'candidates');
 const PENDING_DIR = path.join(REPORT_DIR, 'rescore');
 const PENDING_VERSION = 1;
+// RFP_DELIVERY=preview, as for the Friday job and --send-email: no Drive folder or upload.
+const DELIVERY_PREVIEW = String(process.env.RFP_DELIVERY || '').toLowerCase() === 'preview';
+// The Friday job's limits for the folder lookup and for the uploads.
+const DRIVE_TIMEOUT_MS = 60_000;
 
 class RescoreError extends Error {}
 
@@ -153,22 +161,56 @@ export async function rescore({ slug, results, runDate, driveFolder = '', outage
   return pending;
 }
 
+const folderIdOf = link => String(link || '').match(/\/folders\/([A-Za-z0-9_-]{10,})/)?.[1] || '';
+
+/**
+ * The Friday job's Drive step for one Strong Pursue: its folder (the one already linked, from
+ * Friday or --drive-folder, else found or made by name under the favorable-RFP folder), then
+ * the agency documents in resources/ that the folder doesn't have yet. Never replaces or
+ * deletes anything in Drive. Returns { folderUrl, uploaded, failed, reason }; never throws, so
+ * a Drive problem can't stop the report update.
+ */
+export async function uploadRescoreDocuments({ slug, entry, timeoutMs = DRIVE_TIMEOUT_MS, resolveFolder = resolveRfpFolderId, mirror = mirrorLocalResourcesToDrive }) {
+  let folderId = folderIdOf(entry.links?.documents);
+  if (!folderId) {
+    folderId = await withTimeout(resolveFolder(entry.agency || '', entry.title || '', slug), timeoutMs, 'Drive folder lookup')
+      .catch(error => { process.stderr.write(`[rfp-rescore] drive folder failed for ${slug}: ${error?.message || error}\n`); return ''; });
+  }
+  if (!folderId) return { folderUrl: '', uploaded: [], failed: [], reason: "The Drive folder couldn't be found or created." };
+  const folderUrl = driveFolderUrl(folderId);
+  const mirrored = await withTimeout(mirror(folderId, slug, { log: '[rfp-rescore]' }), timeoutMs, 'Drive upload')
+    .catch(error => ({ uploaded: [], failed: [], reason: `The upload didn't finish (${error?.message || error}).` }));
+  return { folderUrl, uploaded: mirrored.uploaded || [], failed: mirrored.failed || [], reason: mirrored.reason || '' };
+}
+
 /**
  * Step 2: put a pending rescore in its week's results (JSON and Markdown, and latest.* when
- * that is still the same run), its candidate file, and the week's rescore audit file.
+ * that is still the same run), its candidate file, and the week's rescore audit file. A Strong
+ * Pursue also gets its Drive folder and documents first, so the report carries the link.
  */
-export async function applyRescore({ slug, at = new Date().toISOString() }) {
-  const pendingFile = path.join(PENDING_DIR, `${slug}.json`);
+export async function applyRescore({ slug, at = new Date().toISOString(), reportDir = REPORT_DIR, candidatesDir = CANDIDATES_DIR,
+  preview = DELIVERY_PREVIEW, drive = uploadRescoreDocuments }) {
+  const pendingFile = path.join(reportDir, 'rescore', `${slug}.json`);
   const pending = await readJson(pendingFile).catch(() => {
     throw new RescoreError(`There is no pending rescore for ${slug}. Run it without --apply first.`);
   });
   if (pending.version !== PENDING_VERSION) throw new RescoreError(`The pending rescore for ${slug} is from an older version of this script; rescore it again.`);
-  const resultsFile = path.join(REPORT_DIR, `${pending.resultsRunDate}.json`);
+  const resultsFile = path.join(reportDir, `${pending.resultsRunDate}.json`);
   const results = await readJson(resultsFile);
   const index = results.entries.findIndex(entry => entry.slug === slug);
   if (index === -1) throw new RescoreError(`${slug} is no longer in the ${pending.resultsRunDate} report. Nothing changed.`);
 
-  const entries = results.entries.map((entry, i) => (i === index ? pending.entry : entry));
+  // Only a Strong Pursue goes to Drive, as on Friday. The folder link is the one fact added
+  // after step 1 showed the result; the score and everything else are applied as shown.
+  let entry = pending.entry;
+  let driveResult = { status: 'not-strong' };
+  if (entry.tier === 'strong' && preview) driveResult = { status: 'preview' };
+  else if (entry.tier === 'strong') {
+    driveResult = { status: 'done', ...await drive({ slug, entry }) };
+    if (driveResult.folderUrl) entry = { ...entry, links: { ...entry.links, documents: driveResult.folderUrl } };
+  }
+
+  const entries = results.entries.map((item, i) => (i === index ? entry : item));
   const rebuilt = buildResults({ runDate: results.runDate, week: results.week, entries });
   const rescores = [...(results.rescores || []).filter(item => item.slug !== slug),
     { slug, title: pending.entry.title, at, scoredOn: pending.scoredOn, before: pending.before, after: pending.after }];
@@ -177,25 +219,40 @@ export async function applyRescore({ slug, at = new Date().toISOString() }) {
   const json = `${JSON.stringify(updated, null, 2)}\n`;
   const markdown = renderMarkdown(updated);
   await writeAtomic(resultsFile, json);
-  await writeAtomic(path.join(REPORT_DIR, `${results.runDate}.md`), markdown);
-  const latest = await readJson(path.join(REPORT_DIR, 'latest.json')).catch(() => null);
+  await writeAtomic(path.join(reportDir, `${results.runDate}.md`), markdown);
+  const latest = await readJson(path.join(reportDir, 'latest.json')).catch(() => null);
   if (latest?.runDate === results.runDate) {
-    await writeAtomic(path.join(REPORT_DIR, 'latest.json'), json);
-    await writeAtomic(path.join(REPORT_DIR, 'latest.md'), markdown);
+    await writeAtomic(path.join(reportDir, 'latest.json'), json);
+    await writeAtomic(path.join(reportDir, 'latest.md'), markdown);
   }
 
   // The candidate file is gone once a later Friday run has started; the report still updates.
-  const candidatePath = path.join(CANDIDATES_DIR, slug, 'candidate.md');
+  const candidatePath = path.join(candidatesDir, slug, 'candidate.md');
   if (await fs.access(candidatePath).then(() => true, () => false)) {
     for (const update of pending.candidateUpdates) await persistCandidateState(candidatePath, update);
   }
   // A separate file, so the week's audit keeps one line per listing as the Friday run wrote it.
-  const auditDir = path.join(REPORT_DIR, 'audit');
+  const auditDir = path.join(reportDir, 'audit');
   await fs.mkdir(auditDir, { recursive: true });
+  const audit = pending.audit?.rfp ? { ...pending.audit, rfp: { ...pending.audit.rfp, links: entry.links } } : pending.audit;
   await fs.appendFile(path.join(auditDir, `${results.runDate}-rescores.jsonl`),
-    `${JSON.stringify({ ...pending.audit, rescore: { at, scoredOn: pending.scoredOn, before: pending.before } })}\n`, 'utf8');
+    `${JSON.stringify({ ...audit, rescore: { at, scoredOn: pending.scoredOn, before: pending.before } })}\n`, 'utf8');
   await fs.rm(pendingFile, { force: true });
-  return { ...pending, updatedLatest: latest?.runDate === results.runDate };
+  return { ...pending, entry, drive: driveResult, updatedLatest: latest?.runDate === results.runDate };
+}
+
+// What --apply says about Drive.
+function driveLines(result) {
+  if (result.status === 'not-strong') return ['Not a Strong Pursue, so nothing was uploaded to Drive.'];
+  if (result.status === 'preview') return ['Preview mode: no Drive folder was made and nothing was uploaded.'];
+  if (!result.folderUrl) return [`Nothing was uploaded to Drive: ${result.reason} The report has no Drive link.`];
+  if (!result.uploaded.length && result.reason) return [`Nothing was uploaded to its Drive folder (${result.folderUrl}): ${result.reason}`];
+  const lines = [result.uploaded.length
+    ? `Uploaded ${result.uploaded.length} document(s) to its Drive folder: ${result.folderUrl}`
+    : result.failed.length ? `Its Drive folder: ${result.folderUrl}` : `Its Drive folder already has every saved document: ${result.folderUrl}`];
+  if (result.failed.length) lines.push(`These didn't upload: ${result.failed.join(', ')}.`);
+  if (result.reason) lines.push(result.reason);
+  return lines;
 }
 
 // Replaces the model's opening line, which is written for a Friday email about "this week".
@@ -345,6 +402,7 @@ async function main(args = process.argv.slice(2)) {
       `${done.entry.title}: the ${done.resultsRunDate} report now shows ${describe(done.after)}`,
       `Before: ${describe(done.before)}`,
       done.updatedLatest ? '' : `latest.json is a later week, so only the ${done.resultsRunDate} files changed.`,
+      ...driveLines(done.drive),
       'Nothing was emailed or posted.',
       canEmail ? `This is a Strong Pursue that hasn't been emailed. To write its pursue email without sending it, run: node scripts/rfp-rescore.mjs ${slug} --email` : '',
     ].filter(Boolean).join('\n') + '\n');
@@ -359,8 +417,9 @@ async function main(args = process.argv.slice(2)) {
     `Before (${results.runDate} report): ${describe(pending.before)}`,
     `After: ${describe(pending.after)}`,
     `Nothing has changed yet. To put this in the report, run: node scripts/rfp-rescore.mjs ${slug} --apply`,
+    pending.entry.tier === 'strong' ? "Applying it also uploads its saved documents to the RFP's Drive folder, as the Friday job does for a Strong Pursue." : '',
     'Nothing is emailed or posted either way.',
-  ].join('\n') + '\n');
+  ].filter(Boolean).join('\n') + '\n');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
