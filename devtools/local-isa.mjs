@@ -209,6 +209,25 @@ async function setupConfig() {
   return config;
 }
 
+// Each local:chat starts a new OpenClaw session unless --session names one to
+// continue. A single fixed key stopped working once OpenClaw archived it
+// (archived sessions reject new work and the CLI has no restore command), and
+// it also resent the whole growing conversation to the model on every test.
+function parseChatArgs(args, now = Date.now()) {
+  let name;
+  const words = [...args];
+  if (words[0] === '--session') {
+    name = words[1];
+    if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
+      throw new Error('--session needs a name of lowercase letters, digits, and hyphens, for example: --session rfp-dates');
+    }
+    words.splice(0, 2);
+  }
+  const message = words.join(' ').trim();
+  if (!message) throw new Error('Pass a message after --, for example: npm run local:chat -- "Hello Isa"');
+  return { sessionKey: `agent:main:isa-local-${name ?? `chat-${now}`}`, message };
+}
+
 function isolatedEnvironment() {
   const env = {
     PATH: `${path.dirname(nodePath)}${path.delimiter}${process.env.PATH || ''}`,
@@ -287,9 +306,9 @@ async function main() {
     await run(nodePath, [openclawPath, '--version'], { env: isolatedEnvironment() });
   } else if (command === 'chat') {
     await setupConfig();
-    const message = process.argv.slice(3).join(' ').trim();
-    if (!message) throw new Error('Pass a message after --, for example: npm run local:chat -- "Hello Isa"');
-    await run(nodePath, [openclawPath, 'agent', '--agent', 'main', '--session-key', 'agent:main:isa-local-dev', '--message', message, '--thinking', 'low', '--timeout', '120'], { env: isolatedEnvironment(), cwd: stateRoot });
+    const { sessionKey, message } = parseChatArgs(process.argv.slice(3));
+    console.log(`Session: ${sessionKey}`);
+    await run(nodePath, [openclawPath, 'agent', '--agent', 'main', '--session-key', sessionKey, '--message', message, '--thinking', 'low', '--timeout', '120'], { env: isolatedEnvironment(), cwd: stateRoot });
   }
 }
 
@@ -297,4 +316,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try { await main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
 
-export { assertSafeConfig, makeSafeConfig, nodeBinaryPackage, resolveLocalRoot };
+export { assertSafeConfig, makeSafeConfig, nodeBinaryPackage, parseChatArgs, resolveLocalRoot };
