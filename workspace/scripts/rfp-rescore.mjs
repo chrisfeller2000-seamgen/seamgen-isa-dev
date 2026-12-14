@@ -49,6 +49,19 @@ const DELIVERY_PREVIEW = String(process.env.RFP_DELIVERY || '').toLowerCase() ==
 // The Friday job's limits for the folder lookup and for the uploads.
 const DRIVE_TIMEOUT_MS = 60_000;
 
+// gog (Drive uploads, the pursue email) is a Homebrew install on the VM. The cron wrappers put
+// Homebrew's bin first on PATH; ISA's OpenClaw gateway and an SSH session don't, so on
+// December 14, 2026 the first live --apply of a Strong Pursue failed with "spawn gog ENOENT"
+// and Newport News got no Drive folder. Same order as the wrappers; unchanged where there is
+// no Homebrew (tests, Windows) or it is already on PATH.
+const HOMEBREW_DIRS = ['/home/linuxbrew/.linuxbrew/bin', '/home/linuxbrew/.linuxbrew/sbin'];
+export async function pathWithHomebrew(current = process.env.PATH || '', { exists = dir => fs.access(dir).then(() => true, () => false) } = {}) {
+  const entries = current.split(':').filter(Boolean);
+  const missing = [];
+  for (const dir of HOMEBREW_DIRS) if (!entries.includes(dir) && await exists(dir)) missing.push(dir);
+  return missing.length ? [...missing, ...entries].join(':') : current;
+}
+
 class RescoreError extends Error {}
 
 // validatedScoreState()'s full-text fields, emptied.
@@ -370,6 +383,7 @@ async function main(args = process.argv.slice(2)) {
     throw new RescoreError('Usage: node scripts/rfp-rescore.mjs <slug> [--date YYYY-MM-DD] [--report YYYY-MM-DD] [--drive-folder <link or ID>] [--apply | --email | --send-email [--retry]]');
   }
   if (await weeklyJobRunning()) throw new RescoreError('The Friday RFP job is running. Try again when it has finished.');
+  process.env.PATH = await pathWithHomebrew();
 
   if (prepareEmail) {
     const complete = globalThis[Symbol.for('isa.rfp.testWriter')] || await createOpenClawJudge().catch(() => null);

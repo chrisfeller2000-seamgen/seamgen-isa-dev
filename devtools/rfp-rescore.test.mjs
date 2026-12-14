@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { renderMarkdown } from '../workspace/scripts/rfp-report.mjs';
-import { applyRescore, prepareRescoreEmail, pursueRecipients, sendRescoreEmail, uploadRescoreDocuments, weeklyJobRunning } from '../workspace/scripts/rfp-rescore.mjs';
+import { applyRescore, pathWithHomebrew, prepareRescoreEmail, pursueRecipients, sendRescoreEmail, uploadRescoreDocuments, weeklyJobRunning } from '../workspace/scripts/rfp-rescore.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixture = pathToFileURL(path.join(repoRoot, 'devtools', 'fixtures', 'weekly-run.mjs')).href;
@@ -405,4 +405,17 @@ test('the Drive step reuses a linked folder, makes one only when there is none, 
   const hung = await uploadRescoreDocuments({ slug: 'x', entry: { links: { documents: FOLDER } }, timeoutMs: 20, mirror: () => new Promise(() => {}) });
   assert.equal(hung.folderUrl, FOLDER);
   assert.match(hung.reason, /The upload didn't finish \(Drive upload timed out after 20ms\)/);
+});
+
+// December 14, 2026: --apply run from SSH (and ISA's gateway) had no Homebrew on PATH, so
+// gog wasn't found and Newport News got no Drive folder. The cron wrappers add it; so does the rescore.
+test('the rescore finds gog the way the cron wrappers do: Homebrew first on PATH, only where Homebrew exists', async () => {
+  const brew = new Set(['/home/linuxbrew/.linuxbrew/bin', '/home/linuxbrew/.linuxbrew/sbin']);
+  const vm = { exists: async dir => brew.has(dir) };
+  const gateway = '/usr/bin:/home/azureuser/.npm-global/bin:/usr/local/bin:/bin';
+  assert.equal(await pathWithHomebrew(gateway, vm), `/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:${gateway}`);
+  const cron = `/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:${gateway}`;
+  assert.equal(await pathWithHomebrew(cron, vm), cron, 'already there: unchanged');
+  assert.equal(await pathWithHomebrew(gateway, { exists: async () => false }), gateway, 'no Homebrew: unchanged');
+  assert.equal(await pathWithHomebrew('', vm), '/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin');
 });
