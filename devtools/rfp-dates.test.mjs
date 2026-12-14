@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { fixedClockArgs, fixedClockEnv } from './fixtures/fixed-clock.mjs';
 import { routeWorkspace } from './fixtures/rfp-route-workspace.mjs';
 import { googleCalendarLink, parseClock, parseWrittenDate, planDates, recordedDates, resolveZone, runDates } from '../workspace/scripts/rfp-dates.mjs';
 import { routeRequest } from '../workspace/scripts/rfp-route.mjs';
@@ -175,16 +176,16 @@ test('from the command line: the dates arrive on standard input, and an RFP with
   const workspace = await routeWorkspace();
   const input = laguna();
   input.contact = 'Jane $(touch pwned) `id` Doe';
-  const run = spawnSync(process.execPath, [script, '--rfp', SLUG], { input: JSON.stringify(input), env: { ...process.env, WORKSPACE_DIR: workspace }, encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [...fixedClockArgs(), script, '--rfp', SLUG], { input: JSON.stringify(input), env: fixedClockEnv(NOW, { ...process.env, WORKSPACE_DIR: workspace }), encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.ok(linksIn(run.stdout).some(link => link.searchParams.get('details').includes('Jane $(touch pwned) `id` Doe')));
   await assert.rejects(fs.access(path.join(workspace, 'pwned')));
-  const show = spawnSync(process.execPath, [script, '--rfp', SLUG, '--show'], { env: { ...process.env, WORKSPACE_DIR: workspace }, encoding: 'utf8' });
+  const show = spawnSync(process.execPath, [...fixedClockArgs(), script, '--rfp', SLUG, '--show'], { env: fixedClockEnv(NOW, { ...process.env, WORKSPACE_DIR: workspace }), encoding: 'utf8' });
   assert.match(show.stdout, /"milestone": "Proposal due"/);
-  const missing = spawnSync(process.execPath, [script, '--rfp', 'pasco-county-records-system'], { input: '{}', env: { ...process.env, WORKSPACE_DIR: workspace }, encoding: 'utf8' });
+  const missing = spawnSync(process.execPath, [...fixedClockArgs(), script, '--rfp', 'pasco-county-records-system'], { input: '{}', env: fixedClockEnv(NOW, { ...process.env, WORKSPACE_DIR: workspace }), encoding: 'utf8' });
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /has no folder yet.*document-fetch/);
-  const bad = spawnSync(process.execPath, [script, '--rfp', SLUG], { input: 'not json', env: { ...process.env, WORKSPACE_DIR: workspace }, encoding: 'utf8' });
+  const bad = spawnSync(process.execPath, [...fixedClockArgs(), script, '--rfp', SLUG], { input: 'not json', env: fixedClockEnv(NOW, { ...process.env, WORKSPACE_DIR: workspace }), encoding: 'utf8' });
   assert.match(bad.stderr, /must be JSON/);
 });
 
