@@ -21,15 +21,39 @@ const PAGE_TEXT_MIN_CHARS = 20;
 const TOOL_TIMEOUT_MS = 120_000;
 const OCR_TIMEOUT_MS = 600_000;
 
+// Word splits text into runs wherever formatting changes, often mid-word or mid-date
+// ("January 5, 202" + "7"). Runs are joined as written, each paragraph ends a line, and a
+// table row is one line with its cells separated by tabs, so a schedule row keeps its date
+// and its event together. Until December 2026 runs were joined with spaces on a single line,
+// which broke dates apart and ran schedule rows together for the deadline check.
+// <w:tab>/<w:br> count only inside a run: in paragraph settings <w:tab> is a tab stop.
 const DOCX_SCRIPT = `
 import sys
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
+W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 with ZipFile(sys.argv[1]) as z:
     xml = z.read('word/document.xml')
 root = ET.fromstring(xml)
-texts = [node.text for node in root.iter() if node.tag.endswith('}t') and node.text]
-print(' '.join(texts))
+out = []
+def walk(node, parent, in_cell):
+    tag = node.tag
+    if tag == W + 't':
+        out.append(node.text or '')
+    elif tag == W + 'tab' and parent == W + 'r':
+        out.append('\\t')
+    elif tag in (W + 'br', W + 'cr') and parent == W + 'r':
+        out.append(' ' if in_cell else '\\n')
+    for child in node:
+        walk(child, tag, in_cell or tag == W + 'tc')
+    if tag == W + 'p':
+        out.append(' ' if in_cell else '\\n')
+    elif tag == W + 'tc':
+        out.append('\\t')
+    elif tag == W + 'tr':
+        out.append('\\n')
+walk(root, None, False)
+sys.stdout.buffer.write(''.join(out).encode('utf-8'))
 `;
 
 const XLSX_SCRIPT = `
@@ -129,9 +153,12 @@ function runTool(command, args, { timeoutMs = TOOL_TIMEOUT_MS } = {}) {
 
 // `reason` reaches the RFP report and ISA's chat answers, so every reason here is
 // fixed text: tool errors can carry file paths and customer document names.
-function result({ text = '', method = '', status, reason = '', pages = null, ocrPages = 0 }) {
+function result({ text = '', method = '', status, reason = '', pages = null, ocrPages = 0, layoutText = '' }) {
   const trimmed = String(text).trim();
-  return { text: trimmed, method: trimmed ? method : '', status, reason, pages, ocrPages };
+  const out = { text: trimmed, method: trimmed ? method : '', status, reason, pages, ocrPages };
+  // Only the deadline check reads layoutText (see pdfLayout); everything else reads text.
+  if (trimmed && String(layoutText).trim()) out.layoutText = String(layoutText).trim();
+  return out;
 }
 
 function extracted(text, method, extra = {}) {
@@ -150,13 +177,23 @@ function hasText(page) {
   return page.replace(/\s+/g, '').length >= PAGE_TEXT_MIN_CHARS;
 }
 
+// pdftotext -layout keeps a table row on one line. Plain pdftotext writes a two-column table as
+// all its labels, then all its values ("Title: / Issue Date: / Proposals Due:", then the three
+// values), so the deadline check paired "Proposals Due" with the issue date. On December 11, 2026
+// that held four RFPs as "Deadline needs review", Newport News's IT services RFP among them.
+// The scorer still reads plain text: -layout runs side-by-side prose columns together line by line.
+async function pdfLayout(filePath, run) {
+  const layout = await run('pdftotext', ['-layout', filePath, '-']);
+  return layout.ok ? layout.stdout : '';
+}
+
 async function pdfText(filePath, run) {
   const direct = await run('pdftotext', [filePath, '-']);
   if (direct.missing) return result({ status: 'tool-missing', reason: 'pdftotext is not installed.' });
   const pages = direct.ok ? splitPages(direct.stdout) : [];
   const typedPages = pages.filter(hasText).length;
   if (direct.ok && typedPages === pages.length) {
-    return extracted(direct.stdout, 'text-layer', { pages: pages.length });
+    return extracted(direct.stdout, 'text-layer', { pages: pages.length, layoutText: await pdfLayout(filePath, run) });
   }
 
   // Some or all pages are scans. --skip-text leaves typed pages alone, so a mixed
@@ -170,13 +207,13 @@ async function pdfText(filePath, run) {
       const ocrPages = splitPages(after.stdout);
       const gained = ocrPages.filter((page, index) => hasText(page) && !(pages[index] && hasText(pages[index]))).length;
       if (gained > 0) {
-        return extracted(after.stdout, typedPages > 0 ? 'text-layer+ocr' : 'ocr', { pages: ocrPages.length, ocrPages: gained });
+        return extracted(after.stdout, typedPages > 0 ? 'text-layer+ocr' : 'ocr', { pages: ocrPages.length, ocrPages: gained, layoutText: await pdfLayout(ocrPdf, run) });
       }
     }
     if (typedPages > 0) {
       const unread = pages.length - typedPages;
       // A blank page in a typed document lands here too, so this is not an error.
-      return result({ text: direct.stdout, method: 'text-layer', status: 'extracted', pages: pages.length, reason: `${unread} of ${pages.length} pages have no readable text.` });
+      return result({ text: direct.stdout, method: 'text-layer', status: 'extracted', pages: pages.length, reason: `${unread} of ${pages.length} pages have no readable text.`, layoutText: await pdfLayout(filePath, run) });
     }
     if (ocr.missing) return result({ status: 'needs-ocr', reason: 'Scanned PDF with no text, and OCR (ocrmypdf) is not installed.', pages: pages.length || null });
     if (ocr.timedOut) return result({ status: 'ocr-failed', reason: 'OCR timed out.', pages: pages.length || null });

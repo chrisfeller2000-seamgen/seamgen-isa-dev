@@ -1,14 +1,17 @@
 // Pure deadline decisions: importing this module never reads credentials or runs a job.
 const DAY_MS = 86_400_000;
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
-const DATE_TOKEN = `(?<![\\w/-])(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}/\\d{1,2}/\\d{2,4}|${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}\\s+${MONTH},?\\s+\\d{4})(?![\\w/-])`;
+// 1.20.2027 (dotted, four-digit year only) is read like 1/20/2027: a North Carolina DWR RFP, December 2026.
+const DATE_TOKEN = `(?<![\\w/-])(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}/\\d{1,2}/\\d{2,4}|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}\\s+${MONTH},?\\s+\\d{4})(?![\\w/-])`;
 // What agencies call the thing being submitted. Wording seen in the October 9 documents.
 const SUBMITTED = '(?:proposals?|bids?|offers?|responses?|submittals?|submissions?|qualifications|quotes?|quotations?)';
 const PROPOSAL_LABEL = new RegExp(`\\b(?:(?:sealed\\s+)?${SUBMITTED}\\s+(?:(?:are\\s+|is\\s+)?due(?:\\s+date)?|deadline|submission(?:\\s+(?:date|deadline))?`
   + `|(?:shall\\s+|must\\s+|will\\s+)?be\\s+(?:electronically\\s+)?(?:received|submitted|accepted)(?:\\s+(?:no\\s+later\\s+than|by|until|before|on\\s+or\\s+before))?`
   + `|(?:received|submitted)\\s+(?:by|no\\s+later\\s+than))|submi(?:ssion|ttal)\\s+(?:date|deadline|due)`
   + `|(?:due\\s+date|deadline)\\s+(?:for\\s+(?:receipt\\s+of\\s+)?|to\\s+submit\\s+)?(?:the\\s+)?(?:rf[pq]\\s+)?${SUBMITTED}`
-  + `|submit\\s+(?:your\\s+|all\\s+|the\\s+)?${SUBMITTED})\\b`, 'gi');
+  + `|submit\\s+(?:your\\s+|all\\s+|the\\s+)?${SUBMITTED}`
+  // Bonfire's "Closing Time of Jan 20, 2027" (University of Texas System, December 2026).
+  + `|closing\\s+(?:date|time))\\b`, 'gi');
 const OTHER_LABEL = /\b(?:approved|revised|revision|published|publication|issued|questions?|q\s*&\s*a|clarifications?|(?:bid|proposal)\s+opening|meeting|contract\s+(?:start|end|term)|availability)\b/gi;
 // "No later than <date>" is a submission deadline only when the clause leading into it
 // is about submitting the proposal, not questions, invoices, or other paperwork.
@@ -34,7 +37,7 @@ export function parseDeadlineDate(value, { dateFormat, corroboratingDates = [] }
     const date = isoDate(Number(match[1]), Number(match[2]), Number(match[3]));
     return { status: date ? 'valid' : 'invalid', date, reason: date ? '' : 'Invalid calendar date.' };
   }
-  match = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  match = raw.replace(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/, '$1/$2/$3').match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
   if (match) {
     const a = Number(match[1]), b = Number(match[2]), year = match[3];
     if (year.length === 2) {
@@ -96,7 +99,9 @@ export function createAssessmentContext({ now = new Date(), runDate = '', report
 
 function timingFromText(text) {
   const normalized = clean(text).replace(/\b([ap])\.?\s*m\.?/gi, '$1m');
-  const m = normalized.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(?:at\s+)?(\d{1,2}):(\d{2})(?!\d)/i);
+  // Seconds (":00", as in Bonfire's "2:00:00 PM") are dropped. They used to make 2:00:00 PM
+  // read as 02:00, a "conflict" with 2:00 PM elsewhere in the same document.
+  const m = normalized.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(am|pm)\b|\b(?:at\s+)?(\d{1,2}):(\d{2})(?::\d{2})?(?!\d)/i);
   if (!m) return { time: null, timeZone: null, invalidTime: false };
   let hour = Number(m[1] ?? m[4]), minute = Number(m[2] ?? m[5] ?? 0);
   if (minute > 59 || (m[3] ? hour < 1 || hour > 12 : hour > 23)) return { time: null, timeZone: null, invalidTime: true };
@@ -159,11 +164,21 @@ function cutoffIsSubmission(text, index) {
 
 function documentCandidates(document) {
   if (document.applicable === false || document.official === false) return [];
-  const text = String(document.text || '').replace(/\r/g, '');
+  // A PDF's -layout text keeps each table row on one line (document-text.mjs, pdfLayout).
+  const text = String(document.layoutText || document.text || '').replace(/\r/g, '');
   // "Question Submission Deadline" and "Question Response Deadline" are question dates.
   const afterQuestion = index => /\b(?:questions?|q\s*&\s*a|inquir(?:y|ies)|clarifications?)\s*$/i.test(text.slice(Math.max(0, index - 30), index).split('\n').at(-1));
+  // "Deadline for responses to questions/clarifications" is the agency's answers. Layout text can
+  // put the date between "to" and "questions", so any "responses to" counts unless it is to the
+  // solicitation itself ("responses to this RFP"). "Deadline for Submission of Written Inquiries"
+  // (Texas DHS, December 2026) is a questions deadline too.
+  const responsesToSomethingElse = match => {
+    const next = text.slice(match.index + match[0].length, match.index + match[0].length + 60);
+    if (/responses?$/i.test(match[0]) && /^\s+to\b(?!\s+(?:this|the|our|your|an?)\s+(?:rf[pqi]|ifb|itb|itn|solicitation|request|invitation|sourcing|bid|event)\b)/i.test(next)) return true;
+    return /submissions?$/i.test(match[0]) && /^\s+(?:of|for)\s+(?:[\w-]+\s+){0,2}(?:questions?|inquir(?:y|ies)|clarifications?)\b/i.test(next);
+  };
   const labels = [
-    ...[...text.matchAll(PROPOSAL_LABEL)].map(match => ({ match, proposal: !afterQuestion(match.index) })),
+    ...[...text.matchAll(PROPOSAL_LABEL)].map(match => ({ match, proposal: !afterQuestion(match.index) && !responsesToSomethingElse(match) })),
     ...[...text.matchAll(OTHER_LABEL)].map(match => ({ match, proposal: false })),
     ...[...text.matchAll(CUTOFF_PHRASE)].map(match => ({ match, proposal: cutoffIsSubmission(text, match.index) })),
   ].map(({ match, proposal }) => ({ index: match.index, end: match.index + match[0].length, proposal })).sort((a, b) => a.index - b.index);
@@ -174,15 +189,26 @@ function documentCandidates(document) {
     const after = labels.find(label => label.index >= token.index + token[0].length);
     const prefix = before ? text.slice(before.end, token.index) : '';
     // Abbreviation and section-number dots ("Wed.", "ref. Section 2.1") don't end a sentence.
-    const prefixWithoutWeekday = prefix.replace(/\b([ap])\.?\s*m\.?/gi, '$1m').replace(/\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|ref|sec)\./gi, '')
-      .replace(/(\d)\.(?=\d)/g, '$1');
+    // Dot leaders ("Submission Date/Time: ........ 02/08/2027") aren't sentence ends either.
+    const prefixClock = prefix.replace(/\b([ap])\.?\s*m\.?/gi, '$1m').replace(/\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|ref|sec)\./gi, '');
+    const prefixWithoutWeekday = prefixClock.replace(/(\d)\.(?=\d)/g, '$1').replace(/(?:\.\s?){3,}|…+/g, ' ');
     // A label covers the first date after it, across up to two line breaks (blank lines
     // don't count); a later date in a schedule table belongs to its own row, except the
-    // new date in "extended from <date> to <date>".
-    const afterEarlierDate = prefixWithoutWeekday.split(new RegExp(DATE_TOKEN, 'gi'));
+    // new date in "extended from <date> to <date>". Split before digits are joined across
+    // dots, which would hide a dotted date (1.20.2027).
+    const afterEarlierDate = prefixClock.split(new RegExp(DATE_TOKEN, 'gi'));
     const laterRow = afterEarlierDate.length > 1 && !/^[^.\n]{0,25}\bto\s*$/i.test(afterEarlierDate.at(-1));
+    // In a date-first timetable ("January 22, 2027  Submit Proposals" then "March 8, 2027  Notice
+    // of Intent", Philadelphia, December 2026) a label on a line that starts with its own date
+    // belongs to that date, not to the next row's.
+    const labelLine = before ? text.slice(text.lastIndexOf('\n', before.index - 1) + 1, before.index) : '';
+    const dateFirstRow = prefix.includes('\n') && new RegExp(`^[\\s\\W]*${DATE_TOKEN}`, 'i').test(labelLine);
+    // A table row whose label already has its own value cell (after a tab or a column gap of 3+
+    // spaces), such as Georgia's "Deadline for Suppliers to Submit Responses | Please reference
+    // the Georgia Procurement Registry", doesn't reach into the next row's date.
+    const rowHasOwnValue = prefix.includes('\n') && /(?:\t| {3,})[^\s]/.test(prefix.split('\n')[0]);
     const beforeNear = before && prefix.length <= 160 && (prefix.replace(/\n[ \t]*(?=\n)/g, '').match(/\n/g) || []).length <= 2
-      && !laterRow && !/[.!?;]/.test(prefixWithoutWeekday) && !/not (?:set|posted|available)|unknown|unavailable|to be determined|\btbd\b/i.test(prefix);
+      && !laterRow && !dateFirstRow && !rowHasOwnValue && !/[.!?;]/.test(prefixWithoutWeekday) && !/not (?:set|posted|available)|unknown|unavailable|to be determined|\btbd\b/i.test(prefix);
     const betweenDateAndLabel = after ? text.slice(token.index + token[0].length, after.index) : '';
     const afterNear = after && after.index - token.index < 100 && !/[\n.!?;]/.test(betweenDateAndLabel);
     // Date-before-label timetable rows may follow an unrelated row on the prior line.

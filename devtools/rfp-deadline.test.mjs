@@ -299,6 +299,81 @@ test('date fragments and dates in unrelated subsequent sentences are not selecte
   assert.equal(parseDeadlineDate('2/30/26', { corroboratingDates: ['2026-02-30'] }).status, 'ambiguous');
 });
 
+// The December 11, 2026 run held 18 RFPs as "Deadline needs review"; 12 of them were misreads.
+// Excerpts below are from those agencies' documents (public solicitations).
+const december11 = createAssessmentContext({ runDate: '2026-12-11' });
+const assessDocs = (documents, metadataDueDate) => assessDeadline({ metadataDueDate, documents, assessment: december11 });
+const deadlineOf = result => [result.status, result.due, result.time, result.timeZone];
+
+test('a PDF\'s layout text keeps two-column tables paired, so the issue date is not a second deadline', () => {
+  // Newport News: plain pdftotext puts every label first, so "Proposals Due:" met the issue date.
+  const plain = 'REQUEST FOR PROPOSALS\nRFP No. 27-2371-3608\n\nTitle:\nIssue Date:\nProposals Due:\n\nIT PROFESSIONAL AND TECHNOLOGY SERVICES\nDecember 2, 2026\nJanuary 11, 2027 at 5:00 pm\n\n'
+    + '1.4.\n\nQuestion Submission Deadline:\n\nDecember 31, 2026, 1:00pm\n\nProposal Submission Deadline:\n\nJanuary 11, 2027, 5:00pm';
+  const layout = '              Title:     IT PROFESSIONAL AND TECHNOLOGY SERVICES\n         Issue Date:     December 2, 2026\n     Proposals Due:      January 11, 2027 at 5:00 pm\n\n'
+    + '                    Question Submission Deadline:   December 31, 2026, 1:00pm\n\n                    Proposal Submission Deadline:   January 11, 2027, 5:00pm';
+  assert.equal(assessDocs([{ name: 'rfp.pdf', text: plain }], '2027-01-11').status, 'conflicting', 'the December 11 misread');
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfp.pdf', text: plain, layoutText: layout }], '2027-01-11')), ['verified', '2027-01-11', '17:00', null]);
+
+  // Maryland's key information table: the due date sat ~20 lines below its label in plain text.
+  const maryland = ' Questions Due Date and        Friday, December 18, 2026, at 10:00 AM ET\n Time:\n Proposal Due (Closing)        Tuesday, January 19, 2027, at 2:00 PM ET\n Date and Time:';
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfp.pdf', text: 'Proposal Due (Closing)\nDate and Time:', layoutText: maryland }], '2027-01-19')),
+    ['verified', '2027-01-19', '14:00', 'America/New_York']);
+
+  // San Diego County: the questions row comes first in plain text's value block.
+  const sanDiego = '         Event Description                             Date and Time (San Diego Time)\n         Questions due                                 December 18, 2026, prior to 5:00 p.m.\n         Quotes due                                     January 7, 2027, prior to 5:00 p.m.';
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfq.pdf', text: 'x', layoutText: sanDiego }], '2027-01-07')).slice(0, 3), ['verified', '2027-01-07', '17:00']);
+});
+
+test('Word text with rows on their own lines: split dates read whole, a date-first timetable keeps each label on its row', () => {
+  // Philadelphia (date, then event, one row per line). "Submit Proposals" must not take March 8.
+  const philadelphia = 'January 6, 2027  \tResponse to Questions Posted \t\nJanuary 22, 2027, 5:00 PM  (Local Philadelphia Time)  \tSubmit Proposals on eContract Philly \t\n'
+    + 'March 8, 2027 \tNotice of Intent to Contract  \t\nMay 10, 2027 \tProject Start  \t\n';
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfp.docx', text: philadelphia }], '2027-01-22')).slice(0, 3), ['verified', '2027-01-22', '17:00']);
+  // Miami University: the old one-line text broke "January 6, 2027" and picked the issue, questions and usability dates.
+  const miami = 'Request for Proposal: Interactive Virtual Campus Tour and Engagement Platform\nIssue Date: December 9, 2026\nBidders\' Written Inquiries: December 16, 2026\n'
+    + 'Proposals Due: January 6, 2027\nGoal for Usability (Date): July 1, 2027\n';
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfp.docx', text: miami }], '2027-01-06')).slice(0, 2), ['verified', '2027-01-06']);
+});
+
+// Found while checking the new text against the 81 RFPs scored from documents on December 11.
+test('answers to questions, and a row with its own value, never lend a date to the proposal deadline', () => {
+  // M-NCPPC Wayfinding, layout text: the date sits between "responses to" and "questions".
+  const wayfinding = '   Deadline for responses to   December 18, 2026, 4:00pm\n   questions/clarifications and approved\n\n   Proposals due:              January 8, 2027, 4:00pm';
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfp.pdf', text: 'x', layoutText: wayfinding }], '2027-01-08')).slice(0, 3), ['verified', '2027-01-08', '16:00']);
+  assert.equal(assess('Deadline for responses to this RFP: October 26, 2026').due, '2026-10-26', 'responses to the solicitation itself still count');
+  // Texas DHS schedule, layout text.
+  const dhs = ' RFP Publication:                                December 7, 2026\n Deadline for Submission of Written Inquiries:   December 28, 2026\n'
+    + ' Deadline for Responses to Offeror Questions:    January 11, 2027\n Deadline for Proposal Submission:               January 29, 2027';
+  assert.deepEqual(deadlineOf(assessDocs([{ name: 'rfp.pdf', text: 'x', layoutText: dhs }], '2027-01-29')).slice(0, 2), ['verified', '2027-01-29']);
+  assert.equal(assess('Deadline for submission of proposals: October 26, 2026').due, '2026-10-26', 'submission of proposals still counts');
+  // Georgia's eRFP template (Word table): the closing row points to the registry, the next row is a demo week.
+  const georgia = 'Sourcing Event Closing/Deadline for Suppliers to Submit Responses \tPlease reference the Georgia Procurement Registry \t\nMandatory Demonstrations \tProbably the week of 1/4/27 \t\n';
+  const result = assessDocs([{ name: 'rfp.docx', text: georgia }], '2026-12-23');
+  assert.deepEqual([result.status, result.evidence], ['metadata-only', []]);
+});
+
+test('closing time, dotted dates, dot leaders, and times with seconds are read', () => {
+  // University of Texas System (Bonfire): "Closing Time", with the date broken across a line.
+  const texas = 'Your submission must be uploaded, submitted, and finalized prior to the Closing Time of Jan\n20, 2027 2:30 PM CST. We strongly recommend';
+  // The bare abbreviation CST isn't in the time-zone list (Central Standard Time is), so no zone.
+  assert.deepEqual(deadlineOf(assessDocs([document(texas)], '2027-01-20')), ['verified', '2027-01-20', '14:30', null]);
+  // North Carolina DWR: dotted dates.
+  assert.deepEqual(deadlineOf(assessDocs([document('ELECTRONIC OFFER SUBMITTAL\nDue Date: 1.20.2027 Time: 3:00 pm Eastern Time')], '2027-01-20')),
+    ['verified', '2027-01-20', '15:00', 'America/New_York']);
+  assert.equal(parseDeadlineDate('1.20.2027').date, '2027-01-20');
+  assert.equal(parseDeadlineDate('20.1.2027').date, '2027-01-20');
+  // Career and Technical Education bid: "2:00:00 PM" is the same cutoff as "02:00 PM", not 2 AM.
+  const cte = [document('Questions Deadline: 12/15/2026 02:00 PM (CT)\nResponse Deadline: 1/5/2027 02:00 PM (CT)'), { name: 'bid.pdf', text: 'Deadline for Submittal\n\n1/5/2027 2:00:00 PM (CT)\n' }];
+  assert.deepEqual(deadlineOf(assessDocs(cte, '2027-01-05')), ['verified', '2027-01-05', '14:00', 'America/Chicago']);
+  // CDC BAA: dot leaders aren't sentence ends. Two submission dates (concept paper and invited full
+  // proposal) are found, so it rightly stays a conflict for a person to read.
+  const baa = 'Concept Paper Q&A Deadline: ......................................... 11/30/2026 - 3:00 pm Eastern\nConcept Paper Submission Date/Time: ............................ 12/14/2026 - 3:00 pm Eastern\n'
+    + 'Full Proposal Q&A Deadline: ........................................... 01/25/2027 - 3:00 pm Eastern\nFull Proposal Submission Date/Time: .............................. 02/08/2027 - 3:00 pm Eastern';
+  const baaResult = assessDocs([document(baa)], '2027-02-08');
+  assert.equal(baaResult.status, 'conflicting');
+  assert.deepEqual(baaResult.evidence.map(row => row.date), ['2026-12-14', '2027-02-08']);
+});
+
 test('time before date and explicit UTC offset are preserved', () => {
   const result = assess('Proposals must be received by 4:30 p.m. UTC-04:00 on October 26, 2026');
   assert.equal(result.time, '16:30');
