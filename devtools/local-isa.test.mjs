@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assertSafeConfig, makeSafeConfig, nodeBinaryPackage, resolveLocalRoot } from './local-isa.mjs';
+import { assertSafeConfig, makeSafeConfig, nodeBinaryPackage, parseChatArgs, resolveLocalRoot } from './local-isa.mjs';
+
+test('local chat starts a new session each run unless one is named', () => {
+  assert.deepEqual(parseChatArgs(['Hello', 'Isa'], 1797000000000), { sessionKey: 'agent:main:isa-local-chat-1797000000000', message: 'Hello Isa' });
+  assert.notEqual(parseChatArgs(['Hi'], 1).sessionKey, parseChatArgs(['Hi'], 2).sessionKey);
+  assert.deepEqual(parseChatArgs(['--session', 'rfp-dates', 'When', 'is it due?']), { sessionKey: 'agent:main:isa-local-rfp-dates', message: 'When is it due?' });
+  assert.throws(() => parseChatArgs([]), /Pass a message/);
+  assert.throws(() => parseChatArgs(['--session', 'rfp-dates']), /Pass a message/);
+  assert.throws(() => parseChatArgs(['--session']), /--session needs a name/);
+  assert.throws(() => parseChatArgs(['--session', 'Bad:Key', 'Hi']), /--session needs a name/);
+});
 
 test('local ISA installs the Node binary package for the current platform', () => {
   assert.equal(nodeBinaryPackage('win32', 'x64'), 'node-win-x64');
