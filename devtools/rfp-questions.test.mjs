@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { fixedClockArgs, fixedClockEnv } from './fixtures/fixed-clock.mjs';
 import { routeWorkspace } from './fixtures/rfp-route-workspace.mjs';
 import { runDates } from '../workspace/scripts/rfp-dates.mjs';
 import { checkQuestions, deadlineOf, planQuestions, questionInputs, renderEmail, runQuestions, savedQuestions } from '../workspace/scripts/rfp-questions.mjs';
@@ -240,8 +241,8 @@ test('the command line reads the questions on standard input and saves only a go
   const workspace = await routeWorkspace();
   try {
     await recordDates(workspace);
-    const run = (args, input) => spawnSync(process.execPath, [script, '--rfp', SLUG, ...args], {
-      input, encoding: 'utf8', env: { ...process.env, WORKSPACE_DIR: workspace },
+    const run = (args, input) => spawnSync(process.execPath, [...fixedClockArgs(), script, '--rfp', SLUG, ...args], {
+      input, encoding: 'utf8', env: fixedClockEnv(NOW, { ...process.env, WORKSPACE_DIR: workspace }),
     });
     const bad = run([], JSON.stringify({ name: 'X', agency: 'Y', questions: [{ text: 'Who? $(touch pwned)' }] }));
     assert.equal(bad.status, 1);
