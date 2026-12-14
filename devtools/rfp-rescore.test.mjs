@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { renderMarkdown } from '../workspace/scripts/rfp-report.mjs';
-import { prepareRescoreEmail, pursueRecipients, sendRescoreEmail, weeklyJobRunning } from '../workspace/scripts/rfp-rescore.mjs';
+import { applyRescore, prepareRescoreEmail, pursueRecipients, sendRescoreEmail, uploadRescoreDocuments, weeklyJobRunning } from '../workspace/scripts/rfp-rescore.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixture = pathToFileURL(path.join(repoRoot, 'devtools', 'fixtures', 'weekly-run.mjs')).href;
@@ -79,7 +79,9 @@ test('a rescore shows the new result first, and --apply puts exactly that in the
     const applied = await run('rfp-rescore.mjs', root, [portal.slug, '--apply'], { ISA_RFP_FIXTURE_NO_MODEL: '1' });
     assert.equal(applied.code, 0, applied.stderr);
     assert.match(applied.stdout, /the 2026-10-16 report now shows Screened out/);
+    assert.match(applied.stdout, /Not a Strong Pursue, so nothing was uploaded to Drive\./);
     assert.match(applied.stdout, /Nothing was emailed or posted\./);
+    assert.doesNotMatch(shown.stdout, /Drive/, 'step 1 of a result below Strong Pursue says nothing about Drive');
     const after = await readJson(path.join(reports(root), 'latest.json'));
     assert.deepEqual(after, await readJson(path.join(reports(root), '2026-10-16.json')));
     assert.equal(after.entries.find(entry => entry.slug === portal.slug).tier, 'screened');
@@ -111,7 +113,11 @@ test('a rescore shows the new result first, and --apply puts exactly that in the
     assert.equal(again.code, 0, again.stderr);
     // An RFP that wasn't picked shows no score, only its decision.
     assert.match(again.stdout, /Before \(2026-10-16 report\): Screened out\. .*\nAfter: Strong pursue, \d+\./);
-    assert.equal((await run('rfp-rescore.mjs', root, [portal.slug, '--apply'], { ISA_RFP_FIXTURE_NO_MODEL: '1' })).code, 0);
+    assert.match(again.stdout, /Applying it also uploads its saved documents to the RFP's Drive folder/);
+    // The fixture runs in preview mode (RFP_DELIVERY=preview), so the apply touches no Drive.
+    const reapplied = await run('rfp-rescore.mjs', root, [portal.slug, '--apply'], { ISA_RFP_FIXTURE_NO_MODEL: '1' });
+    assert.equal(reapplied.code, 0, reapplied.stderr);
+    assert.match(reapplied.stdout, /Preview mode: no Drive folder was made and nothing was uploaded\./);
     const restored = await readJson(path.join(reports(root), 'latest.json'));
     const entry = restored.entries.find(item => item.slug === portal.slug);
     assert.deepEqual([entry.tier, entry.scoredFrom, entry.links.documents], ['strong', 'documents', DRIVE]);
@@ -316,4 +322,87 @@ test('a rescore that cannot be done changes nothing and says why', async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+// A week's report with one RFP and a pending rescore for it, for applyRescore() on its own.
+async function pendingRescore(tier, links = { highergov: 'https://www.highergov.com/sl/x', posting: 'https://procurement.example.test/nn', documents: '' }) {
+  const reportDir = await fs.mkdtemp(path.join(os.tmpdir(), 'isa-rescore-drive-'));
+  const before = { slug: 'newport-it', title: 'IT Professional and Technology Services', agency: 'City of Newport News', tier: 'check', reason: 'noDeadline',
+    score: null, rankScore: 78, links, blockers: [], questions: [], notes: [], need: 'On-call IT services.', fit: 'Data and AI work.', stack: '',
+    deadline: { date: '2027-01-11', confirmed: true, days: 28, text: 'Jan 11 (28 days)' }, questionsDue: null, budget: { low: null, high: null, text: 'unclear' } };
+  const entry = { ...before, tier, reason: tier === 'screened' ? 'gate2' : null, score: tier === 'strong' ? 84 : tier === 'worth' ? 72 : null };
+  const results = { runDate: '2026-12-11', week: '50', total: 1, counts: {}, entries: [before], email: { status: 'sent' }, telegram: { status: 'sent' } };
+  for (const name of ['2026-12-11.json', 'latest.json']) await fs.writeFile(path.join(reportDir, name), `${JSON.stringify(results, null, 2)}\n`);
+  await fs.mkdir(path.join(reportDir, 'rescore'));
+  const side = item => ({ tier: item.tier, reason: item.reason, decision: item.tier, score: item.score, why: '' });
+  await fs.writeFile(path.join(reportDir, 'rescore', 'newport-it.json'), JSON.stringify({ version: 1, slug: 'newport-it', resultsRunDate: '2026-12-11', week: '50',
+    scoredOn: '2026-12-14', before: side(before), after: side(entry), entry, candidateUpdates: [], audit: { rfp: { slug: 'newport-it', links }, outcome: { tier } } }));
+  return reportDir;
+}
+const applyWith = (reportDir, options) => applyRescore({ slug: 'newport-it', reportDir, candidatesDir: path.join(reportDir, 'no-candidates'), preview: false, ...options });
+const FOLDER = 'https://drive.google.com/drive/folders/1NewportNewsFolderId0001';
+
+test('applying a Strong Pursue rescore uploads its documents to Drive and links the folder; below Strong Pursue nothing goes to Drive', async () => {
+  // Strong Pursue with no folder yet: Drive runs first, so the report, latest and audit carry the link.
+  let dir = await pendingRescore('strong');
+  try {
+    const calls = [];
+    const done = await applyWith(dir, { drive: async args => { calls.push(args.slug); return { folderUrl: FOLDER, uploaded: ['01-other-IT_Professional.pdf'], failed: [], reason: '' }; } });
+    assert.deepEqual(calls, ['newport-it']);
+    assert.deepEqual([done.drive.status, done.drive.uploaded], ['done', ['01-other-IT_Professional.pdf']]);
+    const latest = await readJson(path.join(dir, 'latest.json'));
+    assert.equal(latest.entries[0].links.documents, FOLDER);
+    assert.equal(latest.entries[0].links.posting, 'https://procurement.example.test/nn', 'the other links stay');
+    assert.deepEqual(latest, await readJson(path.join(dir, '2026-12-11.json')));
+    const audit = JSON.parse(await fs.readFile(path.join(dir, 'audit', '2026-12-11-rescores.jsonl'), 'utf8'));
+    assert.equal(audit.rfp.links.documents, FOLDER);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+
+  // Below Strong Pursue (Worth a look, Screened out): no Drive call and no link, as on Friday.
+  for (const tier of ['worth', 'screened']) {
+    dir = await pendingRescore(tier);
+    try {
+      const done = await applyWith(dir, { drive: async () => assert.fail(`a ${tier} rescore must not touch Drive`) });
+      assert.equal(done.drive.status, 'not-strong');
+      assert.equal((await readJson(path.join(dir, 'latest.json'))).entries[0].links.documents, '');
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  }
+
+  // Preview mode: a Strong Pursue is applied without touching Drive.
+  dir = await pendingRescore('strong');
+  try {
+    const done = await applyWith(dir, { preview: true, drive: async () => assert.fail('preview mode must not touch Drive') });
+    assert.equal(done.drive.status, 'preview');
+    assert.equal((await readJson(path.join(dir, 'latest.json'))).entries[0].tier, 'strong');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+
+  // A Drive failure never stops the report update; the entry just has no link.
+  dir = await pendingRescore('strong');
+  try {
+    const done = await applyWith(dir, { drive: async () => ({ folderUrl: '', uploaded: [], failed: [], reason: "The Drive folder couldn't be found or created." }) });
+    const entry = (await readJson(path.join(dir, 'latest.json'))).entries[0];
+    assert.deepEqual([entry.tier, entry.score, entry.links.documents], ['strong', 84, '']);
+    assert.equal(done.drive.folderUrl, '');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('the Drive step reuses a linked folder, makes one only when there is none, and reports failures instead of throwing', async () => {
+  const mirrored = [];
+  const mirror = async (folderId, slug) => { mirrored.push([folderId, slug]); return { uploaded: ['01-rfp.pdf'], failed: [] }; };
+  // A folder already linked (Friday's, or --drive-folder) is used as is.
+  const linked = await uploadRescoreDocuments({ slug: 'laguna', entry: { links: { documents: DRIVE } }, mirror,
+    resolveFolder: async () => assert.fail('a linked folder needs no lookup') });
+  assert.deepEqual([linked.folderUrl, mirrored.at(-1)], [DRIVE, ['1hH_TYhu_INlFE9Xa3kruKi6OtscQSZOR', 'laguna']]);
+  // No link: the folder is found or made by name, as on Friday.
+  const looked = [];
+  const made = await uploadRescoreDocuments({ slug: 'newport-it', entry: { agency: 'City of Newport News', title: 'IT Services', links: { documents: '' } }, mirror,
+    resolveFolder: async (...args) => { looked.push(args); return '1NewportNewsFolderId0001'; } });
+  assert.deepEqual(looked, [['City of Newport News', 'IT Services', 'newport-it']]);
+  assert.deepEqual([made.folderUrl, made.uploaded], [FOLDER, ['01-rfp.pdf']]);
+  // A failed lookup or a hung upload comes back as a reason.
+  const noFolder = await uploadRescoreDocuments({ slug: 'x', entry: { links: {} }, mirror, resolveFolder: async () => { throw new Error('gog: 500'); } });
+  assert.deepEqual([noFolder.folderUrl, noFolder.reason], ['', "The Drive folder couldn't be found or created."]);
+  const hung = await uploadRescoreDocuments({ slug: 'x', entry: { links: { documents: FOLDER } }, timeoutMs: 20, mirror: () => new Promise(() => {}) });
+  assert.equal(hung.folderUrl, FOLDER);
+  assert.match(hung.reason, /The upload didn't finish \(Drive upload timed out after 20ms\)/);
 });
