@@ -1,6 +1,6 @@
 # ISA task spec: fetch requirement attachments linked from inside an RFP
 
-Status: proposal, December 14, 2026. Not built. The decisions needed from the team are at the end.
+Status: proposal, December 14, 2026. Decisions recorded December 15, 2026 (see the end). Not built.
 
 ## Problem and evidence
 
@@ -95,12 +95,22 @@ Status: proposal, December 14, 2026. Not built. The decisions needed from the te
 - **Names lie.** The classifier read a certification form as the solicitation. That's why a linked file is never treated as the solicitation and the name rule is an allow-list of requirement words.
 - **Rollback.** Turning the flag off restores today's behavior. Saved files stay in `resources/` and Drive; nothing is deleted.
 
-## Decisions for the team
+## Decisions (December 15, 2026)
 
-1. **Flag.** A new flag, `RFP_LINKED_FETCH_ENABLED`, separate from the posting flag? **Recommended:** yes. The posting flag has been off since November pending a measured run, and this is narrower (files the agency linked from its own RFP, on known hosts). It can be measured and switched on by itself.
-2. **Hosts.** Start with the agency's own site plus OpenGov's storage bucket? Other file hosts (Bonfire, BidNet) would be added one at a time after a probe, as `documentHosts` entries.
-3. **Which files.** Requirements only, as proposed? Or also fetch the paperwork forms, without scoring them, so the proposal team finds everything in the Drive folder? **Recommended:** requirements only for now. Forms can follow as a Phase 2 once Shortlisted RFPs need assembling.
-4. **First run.** Probe a past week (December 11 has 24 RFPs with links), review the list, then switch on for one Friday and check the audit.
+Recorded by J Garibay. These were the spec's open questions; each went with the recommended option.
+
+1. **Build it.** Build the fetch as proposed instead of only listing the linked files in the report. With the flag off, the job still lists the files it would have fetched, so the report-only behavior comes with it.
+2. **Flag.** A new flag, `RFP_LINKED_FETCH_ENABLED`, separate from `RFP_POSTING_FETCH_ENABLED`. It defaults to off and is exported in the cron wrapper. The posting flag stays as it is.
+3. **Hosts.** The agency's own site plus OpenGov's storage bucket, as a `documentHosts` entry on OpenGov in `rfp-portals.mjs`. Other file hosts (Bonfire, BidNet) are added one at a time, each after a probe.
+4. **Which files.** Requirements only. Paperwork forms are not fetched; fetching them for the proposal team is a possible Phase 2, once Shortlisted RFPs need assembling.
+5. **Classifier fixes go in the same build.** On the names found on December 11:
+   - "Byrd_Anti-Lobbying_Certification…" is a form, not the solicitation.
+   - Maryland's Cybersecurity Guidelines and TSA's security training clause are requirements, not `other`.
+   Each case gets a test.
+6. **First run.**
+   1. Run the offline probe on December 11 (no requests) and review the list of files it would fetch.
+   2. Switch the flag on for one Friday and check the audit.
+   3. Not on December 18, which is already the first live Friday for PRs #96 and #100. The earliest is December 25 or the first Friday after it that runs.
 
 ## References
 
