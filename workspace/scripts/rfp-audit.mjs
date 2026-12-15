@@ -76,9 +76,11 @@ function stage(result) {
  * was incomplete, and per file its name, role, source and whether its text was read. File
  * names only; the manifest's local paths and download links stay out of the audit.
  * `posting` is what the agency-posting attempt found (posting-documents.mjs): the site and
- * the outcome, never a URL, since a link can carry a token.
+ * the outcome, never a URL, since a link can carry a token. `linked` is what the linked-file
+ * step found in the set's PDFs (fetchLinkedDocuments): each chosen file's name, host and
+ * outcome, and each skipped link's name, host and why. It is left out when the step didn't run.
  */
-export function auditDocuments(status, manifest = null, posting = null) {
+export function auditDocuments(status, manifest = null, posting = null, linked = null) {
   const rows = Array.isArray(manifest?.documents) ? manifest.documents : [];
   return {
     status,
@@ -97,6 +99,9 @@ export function auditDocuments(status, manifest = null, posting = null) {
       host: posting.host || null, portal: posting.portal || null, access: posting.access || null, outcome: posting.outcome,
       reason: posting.reason || null, listed: posting.listed ?? 0, downloaded: posting.downloaded ?? 0, skipped: posting.skipped || null,
     } : null,
+    ...(linked ? { linked: { pdfs: linked.pdfs ?? 0, links: linked.links ?? 0, fetched: linked.fetched ?? 0,
+      files: (linked.files || []).map(file => ({ name: file.name, host: file.host, outcome: file.outcome, ...(file.status ? { status: file.status } : {}) })),
+      skipped: (linked.skipped || []).map(item => ({ name: item.name, host: item.host, reason: item.reason })) } } : {}),
   };
 }
 

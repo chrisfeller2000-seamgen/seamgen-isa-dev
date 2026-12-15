@@ -1,6 +1,6 @@
 # ISA task spec: fetch requirement attachments linked from inside an RFP
 
-Status: proposal, December 14, 2026. Decisions recorded December 15, 2026 (see the end). Not built.
+Status: proposal, December 14, 2026. Decisions recorded December 15, 2026 (see the end). Built December 15, 2026, with the flag off; see "As built".
 
 ## Problem and evidence
 
@@ -111,6 +111,18 @@ Recorded by J Garibay. These were the spec's open questions; each went with the 
    1. Run the offline probe on December 11 (no requests) and review the list of files it would fetch.
    2. Switch the flag on for one Friday and check the audit.
    3. Not on December 18, which is already the first live Friday for PRs #96 and #100. The earliest is December 25 or the first Friday after it that runs.
+
+## As built (December 15, 2026)
+
+- **Code:** `planLinkedDocuments()` and `fetchLinkedDocuments()` in `posting-documents.mjs`; wired into the Friday job after the posting step, for complete sets only (an incomplete set isn't scored, so its links would go unread). `extractManifestEvidence()` keeps a linked file from being the solicitation or required.
+- **Flag:** `RFP_LINKED_FETCH_ENABLED`, exported as 0 in the cron wrapper.
+- **Hosts:** the agency's site counts only when its posting isn't a login portal (`knownPostingOutcome()` is null). File hosts are every portal's `documentHosts`, which today are OpenGov's storage bucket and Jaggaer's download host.
+- **File test:** a link counts as a file by the posting step's rule (`looksLikeFile()`): the readable extensions, including `.txt` and `.xml`, or a known download path.
+- **Matching:** the posting step's title match is not applied, because the RFP itself linked the file; a generic security policy wouldn't name the RFP.
+- **Failures:** a linked file that fails isn't a manifest row. It is in `manifest.linked` and the audit's `documents.linked`, and the report card says "Not read: …".
+- **Classifier:** a solicitation-named file with lobbying, non-collusion, affidavit, W-9, debarment or drug-free-workplace wording is a form. Cybersecurity, security guidelines, standards, clauses or training, and safeguarding names are requirements. The Maryland and TSA names in the tests are reconstructed from this spec's descriptions; the probe will show the real ones.
+- **Probe:** `node scripts/rfp-linked-probe.mjs <run date>` runs on the VM from the workspace, since the PDFs are only there. It is in `workspace/scripts`, not `devtools`, so it deploys with the job.
+- **Tests:** `devtools/rfp-linked-documents.test.mjs` (Newport News-shaped fixture, flag off, dead link, hosts, limit, duplicates, completeness, probe) and `devtools/rfp-linked-run.test.mjs` (whole Friday runs: fetched, dead link, flag off).
 
 ## References
 

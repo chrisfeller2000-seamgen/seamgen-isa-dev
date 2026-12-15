@@ -148,7 +148,9 @@ export async function refreshRfp({ slug, dir, stage, apiKey, workspace = workspa
   }
   const state = saved || {
     version: 1, slug, oppKey, versionKey: info.versionKey, dueDate: info.dueDate || null,
-    documents: (info.manifest?.documents || []).filter(row => row.source !== 'posting' && row.downloaded !== false)
+    // Only HigherGov's files: one from the agency posting, or linked from inside the RFP,
+    // was never on HigherGov's list and would read as removed from it.
+    documents: (info.manifest?.documents || []).filter(row => !['posting', 'linked'].includes(row.source) && row.downloaded !== false)
       .map(row => ({ name: row.source_file_name || row.local_file_name, size: row.size_bytes || 0, localFile: row.local_file_name || '' })),
     history: [],
   };
