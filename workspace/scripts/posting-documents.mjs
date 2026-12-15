@@ -514,13 +514,19 @@ export async function fetchPostingDocuments({ postingUrl, highergovRows = [], re
 // incomplete. The Friday job runs it only with RFP_LINKED_FETCH_ENABLED on; with it off, the
 // plan is still made, with no request, so the audit shows what would have been fetched.
 const MAX_LINKED_FILES = 5;
-const MAX_LINKED_PDFS = 10;
-// Name words that mark a linked file as requirements, beside what classifyDocumentRecord
-// calls `requirements`. Forms, certifications and contracts are never fetched. The security
-// words cover Maryland's "Cybersecurity Guidelines" and TSA's CUI and security training
-// clauses (December 11). They are here, not in the classifier, so HigherGov's own sets are
-// classified as before.
+// PDFs read for links, solicitation first. Reading is local; no request is made. Maryland's GIS
+// RFP had 27 PDFs and linked its Cybersecurity Guidelines from one past the first 10
+// (December 11 probe).
+const MAX_LINKED_PDFS = 30;
+// Name words that mark a linked file as requirements. Only the name's own words count, not
+// classifyDocumentRecord's `requirements` role: that role also comes from "attachment" or
+// "exhibit", and the December 11 probe chose four M-NCPPC forms named "… - Attachment D
+// (REQUIRED)" that way. Forms, certifications and contracts are never fetched. The security
+// words are here, not in the classifier, so HigherGov's own sets are classified as before.
 const LINKED_REQUIREMENT_NAME = /\b(?:requirements?|specifications?|scope|statement of work|sow|security|cybersecurity|safeguarding|technical)\b/;
+// Paperwork, even when its name also says "requirements": Maryland's GIS RFP links a "Living
+// Wage Requirements Affidavit of Agreement" (December 11 probe).
+const LINKED_FORM_NAME = /\b(?:affidavits?|certifications?|forms?|agreements?|contracts?|checklists?|disclosures?|declarations?|w 9|insurance)\b/;
 // File hosts listed for this step (`linkedHosts` in rfp-portals.mjs): OpenGov's storage bucket
 // only, as decided December 15. Add one only after a probe.
 const LINKED_FILE_HOSTS = new Set(PORTALS.flatMap(portal => portal.linkedHosts.map(host => host.toLowerCase())));
@@ -529,11 +535,17 @@ const LINKED_FILE_HOSTS = new Set(PORTALS.flatMap(portal => portal.linkedHosts.m
 export const LINKED_OUTCOMES = ['downloaded', 'probed', 'not-attempted', 'login-required', 'failed', 'too-large', 'unsupported',
   'duplicate', 'robots-disallowed', 'budget-exhausted'];
 
-// The agency's own site, for an RFP whose posting the job may request at all: a portal that
-// needs an account, or a listing with no posting link, gives none.
+// The agency's own site: the posting's site when the job may request the posting, or when the
+// posting is on a government domain (.gov, .us) even if the job never requests that portal.
+// Maryland's GIS RFP is posted on eMMA (emma.maryland.gov, a bot check) and links its
+// Cybersecurity Guidelines on doit.maryland.gov (December 11 probe). A vendor portal's own
+// domain (Public Purchase, Bonfire) never counts, and a listing with no posting link gives none.
 function agencySiteOf(postingUrl) {
-  if (knownPostingOutcome(postingUrl)) return '';
-  return siteOf(new URL(String(postingUrl)).hostname);
+  let host;
+  try { host = new URL(String(postingUrl)).hostname.toLowerCase(); } catch { return ''; }
+  const known = knownPostingOutcome(postingUrl);
+  if (!known) return siteOf(host);
+  return known.outcome !== 'no-posting-url' && /\.(?:gov|us)$/.test(host) ? siteOf(host) : '';
 }
 
 /**
@@ -552,7 +564,9 @@ export async function planLinkedDocuments({ rows = [], postingUrl = '' } = {}) {
   // A posting file that isn't about this RFP (`match: 'unmatched'`, another bid on a city's
   // board) is never read: its links are another RFP's.
   const pdfRows = rows.filter(row => row?.downloaded && row.local_path && row.match !== 'unmatched'
-    && (row.signature === 'pdf' || /\.pdf$/i.test(row.local_path))).slice(0, MAX_LINKED_PDFS);
+    && (row.signature === 'pdf' || /\.pdf$/i.test(row.local_path)))
+    .sort((a, b) => Number(b.role === 'solicitation') - Number(a.role === 'solicitation'))
+    .slice(0, MAX_LINKED_PDFS);
   const knownStems = new Set(rows.map(documentStem).filter(Boolean));
   const seen = new Set(), candidates = [], skipped = [];
   let pdfs = 0;
@@ -572,7 +586,7 @@ export async function planLinkedDocuments({ rows = [], postingUrl = '' } = {}) {
       if (!allowed(url)) { skipped.push({ name, host, reason: 'host' }); continue; }
       const kind = classifyDocumentRecord({ file_name: name });
       const words = name.toLowerCase().replace(/[_.-]+/g, ' ');
-      if (kind.role === 'form' || (kind.role !== 'requirements' && !LINKED_REQUIREMENT_NAME.test(words))) {
+      if (kind.role === 'form' || LINKED_FORM_NAME.test(words) || !LINKED_REQUIREMENT_NAME.test(words)) {
         skipped.push({ name, host, reason: 'not-requirements' });
         continue;
       }

@@ -27,7 +27,8 @@ const LINKS = {
   page: 'https://www.nnva.gov/purchasing',
 };
 // A PDF whose link annotations hold `links`, as an RFP exported from OpenGov does.
-const pdfWithLinks = links => Buffer.from(`%PDF-1.4\n${links.map((link, i) => `${i + 1} 0 obj << /S /URI /URI (${link}) >> endobj`).join('\n')}\n%%EOF`);
+// Parentheses in a link are escaped, as a PDF writer does.
+const pdfWithLinks = links => Buffer.from(`%PDF-1.4\n${links.map((link, i) => `${i + 1} 0 obj << /S /URI /URI (${link.replace(/[()\\]/g, '\\$&')}) >> endobj`).join('\n')}\n%%EOF`);
 // A .docx or .xlsx is a zip; the first bytes are all the step checks.
 const officeFile = name => Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from(name)]);
 const freeBudget = () => createPostingBudget({ perHostDelayMs: 0, sleep: async () => {} });
@@ -206,6 +207,59 @@ test("the run's time for linked files starts at the first RFP that needs it, not
   assert.equal(budget.startRfp(), true);
   clock += 1000;
   assert.equal(budget.startRfp(), false);
+});
+
+// The December 11 probe on the VM, with the real file names.
+test('December 11 probe: paperwork named "Attachment (REQUIRED)" or "Requirements Affidavit" is skipped; security files are chosen', async () => {
+  const ids = ['5e9983f9', '3c52ec6c', 'c24794cf', '59b36cd3', '8ed559f1', 'c1b937ad', '0033dca4'];
+  const names = [
+    'Subcontractor_Utilization_Report_-_Attachment_D_(REQUIRED).pdf', 'Nondiscrimination_in_Subcontracting_-_Attachment_E_(REQUIRED).pdf',
+    'Proposal_Declaration_-_Attachment_F_(REQUIRED).pdf', 'Responsibility_Affirmation_-_Attachment_G_(REQUIRED).pdf',
+    'Insurance_Checklist-Attachment_H_(REQUIRED).docx', 'COTA_Vendor_Cybersecurity_Questionnaire.pdf',
+    'Meeting_Information_Technology_Security_Policy_Requirements.docx',
+  ].map((name, i) => `${ids[i]}_${name}`);
+  const { dir, rows } = await newportNewsSet(names.map(name => `${OPENGOV}/${name}`));
+  try {
+    const plan = await planLinkedDocuments({ rows, postingUrl: NEWPORT_NEWS_POSTING });
+    assert.deepEqual(plan.chosen.map(item => item.name).sort(), [names[6], names[5]].sort());
+    assert.deepEqual(plan.skipped.map(item => item.reason), Array(5).fill('not-requirements'));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("December 11 probe: Maryland's Cybersecurity Guidelines are read from its 15th PDF and fetched from the state's site behind eMMA", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'isa-linked-'));
+  try {
+    const proc = 'https://procurement.maryland.gov/wp-content/uploads/sites/12/2026/09';
+    const solicitationLinks = [
+      `${proc}/Attachment-H.-Federal-Funds-Attachment.pdf`, `${proc}/Attachment-G.-Maryland-Living-Wage-Requirements-Affidavit-of-Agreement.pdf`,
+      `${proc}/AttachmentDMBE-Forms-1.pdf`, `${proc}/Attachment-A.-Bid-Proposal-Affidavit.pdf`, `${proc}/Attachment-F.-Bidder-Offeror-Information-Sheet.pdf`,
+      'https://doit.maryland.gov/policies/Documents/Cybersecurity-Guidelines-PDCI.pdf', 'https://doit.maryland.gov/forms/DeliverableProductAcceptanceForm-DPAFsample.pdf',
+      `${proc}/Attachment-Y.-Data-Usage-Agreement.pdf`, `${proc}/Attachment-U.-Contract-Affidavit.pdf`, `${proc}/Attachment-T.-HIPAA-Business-Associate-Agreement.pdf`,
+      `${proc}/Attachment-S.-Non-Disclosure-Agreement-Contractor.pdf`, `${proc}/Attachment-R.-Corporate-Diversity-Addendum.pdf`,
+      `${proc}/Attachment-O.-Payment-of-Employee-Healthcare-Expenses-Certification.pdf`, `${proc}/Attachment-K.-Location-of-the-Performance-of-Services-Disclosure.pdf`,
+      `${proc}/Attachment-J.-Mercury-Affidavit.pdf`,
+    ];
+    // 27 PDFs, as saved: the solicitation is the 15th, and only it carries these links.
+    const rows = [];
+    for (let n = 1; n <= 27; n += 1) {
+      const local = path.join(dir, `${String(n).padStart(2, '0')}-file.pdf`);
+      await fs.writeFile(local, pdfWithLinks(n === 15 ? solicitationLinks : []));
+      rows.push({ source: 'highergov', source_file_name: `File ${n}.pdf`, local_file_name: path.basename(local), local_path: local, downloaded: true, signature: 'pdf',
+        role: n === 15 ? 'solicitation' : 'other' });
+    }
+    const plan = await planLinkedDocuments({ rows, postingUrl: 'https://emma.maryland.gov/page.aspx/en/bpm/process_manage_extranet/91234' });
+    assert.deepEqual(plan.chosen.map(item => item.name), ['Cybersecurity-Guidelines-PDCI.pdf']);
+    assert.equal(plan.skipped.filter(item => item.reason === 'host').length, 0);
+    // A solicitation past the 30th PDF is still read: it is read first.
+    const many = [...rows.filter(row => row.role !== 'solicitation'), ...rows.filter(row => row.role !== 'solicitation').map(row => ({ ...row, source_file_name: `Copy ${row.source_file_name}` })),
+      rows.find(row => row.role === 'solicitation')];
+    assert.ok(many.length > 30 && many.at(-1).role === 'solicitation');
+    assert.deepEqual((await planLinkedDocuments({ rows: many, postingUrl: 'https://emma.maryland.gov/x' })).chosen.map(item => item.name), ['Cybersecurity-Guidelines-PDCI.pdf']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('a linked file already in the set is not fetched again', async () => {

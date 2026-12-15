@@ -127,6 +127,15 @@ Recorded by J Garibay. These were the spec's open questions; each went with the 
 - **Probe:** `node scripts/rfp-linked-probe.mjs <run date>` runs on the VM from the workspace, since the PDFs are only there. It is in `workspace/scripts`, not `devtools`, so it deploys with the job.
 - **Tests:** `devtools/rfp-linked-documents.test.mjs` (Newport News-shaped fixture, flag off, dead link, hosts, limit, duplicates, completeness, probe) and `devtools/rfp-linked-run.test.mjs` (whole Friday runs: fetched, dead link, flag off).
 
+## December 11 probe (December 15, 2026)
+
+The probe, run on the VM with no requests, found 22 of 81 RFPs linking to files: 7 would be fetched and 64 skipped (43 by host, 21 by name). Newport News's Responsible AI and IT Security Policy Requirements were chosen and its forms skipped. It showed three problems, fixed in a follow-up PR:
+- **Forms chosen.** Four M-NCPPC forms, "… - Attachment D (REQUIRED)" through G, were chosen because "Attachment" gives the classifier's `requirements` role. Now only the name's own words count, and paperwork words (affidavit, certification, form, agreement, contract, checklist, disclosure, declaration, W-9, insurance) skip a file even when it also says "requirements", like Maryland's "Living Wage Requirements Affidavit".
+- **PDF limit.** Maryland's GIS RFP has 27 PDFs and its solicitation is the 15th; only 10 were read. Now 30 are read, the solicitation first.
+- **Maryland's host.** Its posting is on eMMA, which the job never requests, so the agency's site didn't count, and its Cybersecurity Guidelines are on `doit.maryland.gov`. Now a posting on a `.gov` or `.us` domain gives the agency's site even when the job doesn't request that portal. A vendor portal's domain never does.
+
+TSA's CUI and security training clauses are on TSA's SharePoint, which needs a login; they are correctly skipped by host.
+
 ## References
 
 - `workspace/scripts/posting-documents.mjs`: `extractPdfLinks()`, `fetchPostingDocuments()` (summary-PDF links, form dropping, limits)
