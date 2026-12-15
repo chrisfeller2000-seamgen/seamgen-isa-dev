@@ -59,7 +59,9 @@ async function main() {
     const manifest = await fs.readFile(path.join(resourcesDir, '_document-manifest.json'), 'utf8').then(JSON.parse).catch(() => null);
     if (!manifest) continue;
     // Only HigherGov's and the posting's files: a set already holding linked files is probed as the job first saw it.
-    const documents = (manifest.documents || []).filter(row => row.source !== 'linked');
+    // Paths are rebased on the folder found now: a tier move leaves the manifest's old paths.
+    const documents = (manifest.documents || []).filter(row => row.source !== 'linked')
+      .map(row => (row.local_file_name ? { ...row, local_path: path.join(resourcesDir, row.local_file_name) } : row));
     const { linked } = await fetchLinkedDocuments({ rows: documents, postingUrl: manifest.source_path || record.rfp.links?.posting || '',
       budget, enabled: live, dryRun: true });
     rows.push({ slug: record.rfp.slug, linked });

@@ -44,9 +44,7 @@ function classifyDocumentRecord(record = {}) {
     required = true;
     priority = 80;
   }
-  // Security terms an agency attaches as a separate file: Maryland's GIS RFP linked its
-  // "Cybersecurity Guidelines" and TSA its CUI and IT security training clauses (December 11).
-  if (/\b(requirement|requirements|spec|specs|scope|statement of work|sow|workbook|mandatory attachment|mandatory form|exhibit|attachment|cybersecurity|security (?:guidelines?|standards?|clauses?|training)|safeguarding)\b/.test(haystack)) {
+  if (/\b(requirement|requirements|spec|specs|scope|statement of work|sow|workbook|mandatory attachment|mandatory form|exhibit|attachment)\b/.test(haystack)) {
     role = role === 'addendum' ? role : 'requirements';
     required = true;
     priority = Math.max(priority, 70);
@@ -97,9 +95,10 @@ function classifyDocumentRecord(record = {}) {
   }
   // A signed statement named after the solicitation is still a form: Newport News's OpenGov
   // RFP linked "Byrd_Anti-Lobbying_Certification-_Solicitation_OpenGov.pdf" (December 11).
-  // Only a signed statement's own wording counts: an RFP for certification-tracking software
-  // is still the RFP.
-  if (role === 'solicitation' && /\b(lobbying|non collusion|affidavits?|w ?9|debarment|drug free workplace)\b/.test(haystack)) {
+  // Only a signed statement's own wording counts, and never over text that reads as the RFP:
+  // an RFP for lobbying services is still the RFP.
+  if (role === 'solicitation' && !looksLikeSolicitationText(record.text)
+      && /\b(anti lobbying|lobbying (?:certification|disclosure)|non collusion|affidavits?|w ?9|debarment certification|drug free workplace)\b/.test(haystack)) {
     role = 'form';
     required = false;
     priority = 20;

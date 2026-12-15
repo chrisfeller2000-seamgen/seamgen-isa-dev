@@ -47,17 +47,21 @@ export const OUTCOMES = ['documents-found', 'skipped-known-portal', 'login-requi
   'budget-exhausted', 'no-posting-url', 'not-attempted'];
 
 // One per run. Spreads requests to a host at least `perHostDelayMs` apart, stops after
-// `maxRfps` RFPs or `totalMs`, and remembers hosts that rate-limited or challenged us.
+// `maxRfps` RFPs or `totalMs`, and remembers hosts that rate-limited or challenged us. The
+// clock starts at the first RFP: the budget is made when the run starts, and scoring before
+// the first RFP that needs it can take longer than `totalMs` (review of PR #103).
 export function createPostingBudget({ totalMs = 15 * 60 * 1000, maxRfps = 30, perHostDelayMs = 2000,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now() } = {}) {
-  const started = now();
+  let started = null;
   const lastRequest = new Map(), blocked = new Map(), robots = new Map();
   let rfps = 0;
+  const overTime = () => started !== null && now() - started >= totalMs;
   return {
     robots,
-    exhausted: () => rfps >= maxRfps || now() - started >= totalMs,
+    exhausted: () => rfps >= maxRfps || overTime(),
     startRfp() {
-      if (rfps >= maxRfps || now() - started >= totalMs) return false;
+      if (rfps >= maxRfps || overTime()) return false;
+      if (started === null) started = now();
       rfps += 1;
       return true;
     },
@@ -512,10 +516,14 @@ export async function fetchPostingDocuments({ postingUrl, highergovRows = [], re
 const MAX_LINKED_FILES = 5;
 const MAX_LINKED_PDFS = 10;
 // Name words that mark a linked file as requirements, beside what classifyDocumentRecord
-// calls `requirements`. Forms, certifications and contracts are never fetched.
-const LINKED_REQUIREMENT_NAME = /\b(?:requirements?|specifications?|scope|statement of work|sow|security|technical)\b/;
-// Every portal's file hosts, starting with OpenGov's storage bucket. Add one only after a probe.
-const LINKED_FILE_HOSTS = new Set(PORTALS.flatMap(portal => portal.documentHosts.map(host => host.toLowerCase())));
+// calls `requirements`. Forms, certifications and contracts are never fetched. The security
+// words cover Maryland's "Cybersecurity Guidelines" and TSA's CUI and security training
+// clauses (December 11). They are here, not in the classifier, so HigherGov's own sets are
+// classified as before.
+const LINKED_REQUIREMENT_NAME = /\b(?:requirements?|specifications?|scope|statement of work|sow|security|cybersecurity|safeguarding|technical)\b/;
+// File hosts listed for this step (`linkedHosts` in rfp-portals.mjs): OpenGov's storage bucket
+// only, as decided December 15. Add one only after a probe.
+const LINKED_FILE_HOSTS = new Set(PORTALS.flatMap(portal => portal.linkedHosts.map(host => host.toLowerCase())));
 // What a linked fetch can come to, per file. 'not-attempted' is the flag-off outcome and
 // 'probed' a dry run's.
 export const LINKED_OUTCOMES = ['downloaded', 'probed', 'not-attempted', 'login-required', 'failed', 'too-large', 'unsupported',
@@ -541,7 +549,10 @@ export async function planLinkedDocuments({ rows = [], postingUrl = '' } = {}) {
     const host = url.hostname.toLowerCase();
     return (Boolean(agencySite) && siteOf(host) === agencySite) || LINKED_FILE_HOSTS.has(host);
   };
-  const pdfRows = rows.filter(row => row?.downloaded && row.local_path && (row.signature === 'pdf' || /\.pdf$/i.test(row.local_path))).slice(0, MAX_LINKED_PDFS);
+  // A posting file that isn't about this RFP (`match: 'unmatched'`, another bid on a city's
+  // board) is never read: its links are another RFP's.
+  const pdfRows = rows.filter(row => row?.downloaded && row.local_path && row.match !== 'unmatched'
+    && (row.signature === 'pdf' || /\.pdf$/i.test(row.local_path))).slice(0, MAX_LINKED_PDFS);
   const knownStems = new Set(rows.map(documentStem).filter(Boolean));
   const seen = new Set(), candidates = [], skipped = [];
   let pdfs = 0;
@@ -616,7 +627,8 @@ export async function fetchLinkedDocuments({ rows = [], postingUrl = '', resourc
     // A sign-in or error page served where the file was expected.
     if (signature === 'html' || /text\/html/i.test(contentType)) { note(item, 'login-required'); continue; }
     const record = { file_name: dispositionName(answer.headers) || item.name, content_type: contentType };
-    const fileName = chooseLocalFileName({ record, index: startIndex + saved.length });
+    // Named as requirements even when the name reads like an RFP: a linked file is never the solicitation.
+    const fileName = chooseLocalFileName({ record, index: startIndex + saved.length }).replace(/^(\d+)-solicitation-/, '$1-requirements-');
     if (signature === 'zip' && !EXPECTS_ZIP.has(path.extname(fileName).toLowerCase())) { note(item, 'unsupported'); continue; }
     if (dryRun) { note(item, 'probed', { signature }); continue; }
     const hash = crypto.createHash('sha256').update(answer.buffer).digest('hex');

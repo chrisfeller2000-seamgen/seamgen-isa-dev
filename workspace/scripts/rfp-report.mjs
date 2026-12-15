@@ -453,19 +453,20 @@ export function reportEntry({ candidate, preliminary, final = null, documentStat
   };
 }
 
-// Outcomes that leave a linked requirements file unread although the step tried to get it.
-// 'not-attempted' (the flag is off) and 'duplicate' (already in the set) are not misses.
+// Outcomes that leave a linked requirements file unread with the step switched on: a failed
+// download, or one never tried this run (robots.txt, the run's budget). 'not-attempted' (the
+// flag is off) and 'duplicate' (already in the set) are not misses.
 const LINKED_MISSES = new Set(['login-required', 'failed', 'too-large', 'unsupported', 'robots-disallowed', 'budget-exhausted']);
 
 // A linked file's name as people read it: underscores as spaces, no extension.
 const linkedFileLabel = name => String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
 
-/** "The RFP links X that couldn't be downloaded; …", or null when nothing was missed. */
+/** "The RFP links X that wasn't downloaded; …", or null when nothing was missed. */
 export function linkedNote(linked) {
   const missed = (linked?.files || []).filter(file => LINKED_MISSES.has(file.outcome)).map(file => linkedFileLabel(file.name)).filter(Boolean);
   if (!missed.length) return null;
   const names = missed.length === 1 ? `a requirements file (${missed[0]})` : `requirements files (${missed.join('; ')})`;
-  return `The RFP links ${names} that couldn't be downloaded; get ${missed.length === 1 ? 'it' : 'them'} from the agency posting.`;
+  return `The RFP links ${names} that ${missed.length === 1 ? "wasn't" : "weren't"} downloaded; get ${missed.length === 1 ? 'it' : 'them'} from the agency posting.`;
 }
 
 function postingNote(posting) {

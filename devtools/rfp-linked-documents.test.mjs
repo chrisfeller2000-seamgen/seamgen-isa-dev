@@ -57,18 +57,23 @@ async function newportNewsSet(links = Object.values(LINKS)) {
   return { dir, rows };
 }
 
-test('linked file names: the Byrd certification is a form, security attachments are requirements', () => {
-  const role = name => classifyDocumentRecord({ file_name: name }).role;
+test('linked file names: the Byrd certification is a form; RFPs named after lobbying or cybersecurity stay RFPs', () => {
+  const role = (name, text) => classifyDocumentRecord({ file_name: name, text }).role;
   assert.equal(role('Byrd_Anti-Lobbying_Certification-_Solicitation_OpenGov.pdf'), 'form');
   assert.equal(role('27-2371-3608,_Attachment_-_Service_Category_Selection_Form.docx'), 'form');
   assert.equal(role('27-2371-3608,_Attachment_-_Responsible_AI_Requirements.docx'), 'requirements');
   assert.equal(role('27-2371-3608,_Attachment_-_IT_Security_Policy_Requirements_Matrix.xlsx'), 'requirements');
-  assert.equal(role('DoIT_Cybersecurity_Guidelines.pdf'), 'requirements');
-  assert.equal(role('Safeguarding_CUI_Clause.pdf'), 'requirements');
-  assert.equal(role('IT_Security_Training_Clause.pdf'), 'requirements');
-  // A signed statement's wording only: an RFP for certification software is still the RFP.
-  assert.equal(role('RFP 26-04 Certification Tracking Software.pdf'), 'solicitation');
   assert.equal(role('Non-Collusion Affidavit - Solicitation 26-04.pdf'), 'form');
+  // A signed statement's wording only: these are still the RFP.
+  assert.equal(role('RFP 26-04 Certification Tracking Software.pdf'), 'solicitation');
+  assert.equal(role('RFP 2026-03 State Lobbying Services.pdf'), 'solicitation');
+  // Text that reads as the RFP is never demoted by its name.
+  const rfpText = 'Request for Proposal 26-04. Proposals must be received by January 11, 2027. Scope of Work: managed services.';
+  assert.equal(role('Solicitation 26-04 incl Non-Collusion Affidavit.pdf', rfpText), 'solicitation');
+  // HigherGov's own sets are classified as before: security words alone don't make a file
+  // required (an unreadable one would block the set), and an RFP named after the work is the RFP.
+  assert.deepEqual(classifyDocumentRecord({ file_name: 'Cybersecurity_Guidelines.pdf' }), { role: 'other', required: false, priority: 0 });
+  assert.equal(role('RFP 26-01 Cybersecurity Assessment Services.pdf'), 'solicitation');
 });
 
 test('Newport News: the IT security matrix and Responsible AI Requirements are fetched; the forms and other sites are not', async () => {
@@ -133,7 +138,7 @@ test('a dead link saves nothing, leaves the set complete, and the report names t
     assert.equal(calls.filter(call => call.url.includes('Responsible_AI')).length, 1);
     assert.equal(evaluateDocumentCompleteness({ manifest: [...rows, ...saved] }).complete, true);
     assert.equal(linkedNote(linked),
-      "The RFP links a requirements file (f4 27-2371-3608, Attachment - Responsible AI Requirements) that couldn't be downloaded; get it from the agency posting.");
+      "The RFP links a requirements file (f4 27-2371-3608, Attachment - Responsible AI Requirements) that wasn't downloaded; get it from the agency posting.");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -155,6 +160,52 @@ test("the agency's own site counts when its posting is one the job may request; 
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Maryland's and TSA's security files are chosen by name; Jaggaer's host isn't a linked-file host", async () => {
+  const site = 'https://procurement.maryland.gov/wp-content/uploads';
+  const { dir, rows } = await newportNewsSet([`${site}/DoIT_Cybersecurity_Guidelines.pdf`, `${site}/Safeguarding_CUI_Clause.pdf`,
+    `${site}/IT_Security_Training_Clause.pdf`, 'https://bids01.jaggaer.com/files/Technical_Requirements.pdf']);
+  try {
+    const plan = await planLinkedDocuments({ rows, postingUrl: 'https://procurement.maryland.gov/bids/gis-services' });
+    assert.deepEqual(plan.chosen.map(item => item.name), ['DoIT_Cybersecurity_Guidelines.pdf', 'Safeguarding_CUI_Clause.pdf', 'IT_Security_Training_Clause.pdf']);
+    assert.deepEqual(plan.skipped.map(item => [item.host, item.reason]), [['bids01.jaggaer.com', 'host']]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("another RFP's posting file is never read for links", async () => {
+  const { dir, rows } = await newportNewsSet([LINKS.ai]);
+  try {
+    const unmatched = rows.map(row => ({ ...row, source: 'posting', match: 'unmatched', role: 'other' }));
+    const plan = await planLinkedDocuments({ rows: unmatched, postingUrl: NEWPORT_NEWS_POSTING });
+    assert.deepEqual([plan.pdfs, plan.links, plan.chosen.length], [0, 0, 0]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked file named like an RFP is saved as requirements', async () => {
+  const { dir, rows } = await newportNewsSet([LINKS.ai]);
+  try {
+    const { fetchImpl } = storage({ [LINKS.ai]: () => new Response(officeFile('ai'), {
+      headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="RFP 27-2371 Responsible AI.docx"' } }) });
+    const { rows: saved } = await fetchLinkedDocuments({ rows, postingUrl: NEWPORT_NEWS_POSTING, resourcesDir: dir, startIndex: 1, budget: freeBudget(), enabled: true, fetchImpl });
+    assert.deepEqual(saved.map(row => [row.role, row.local_file_name]), [['requirements', '02-requirements-RFP 27-2371 Responsible AI.docx']]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the run's time for linked files starts at the first RFP that needs it, not when the run starts", () => {
+  let clock = 0;
+  const budget = createPostingBudget({ totalMs: 1000, now: () => clock });
+  clock += 60 * 60 * 1000;
+  assert.equal(budget.exhausted(), false);
+  assert.equal(budget.startRfp(), true);
+  clock += 1000;
+  assert.equal(budget.startRfp(), false);
 });
 
 test('a linked file already in the set is not fetched again', async () => {
@@ -197,7 +248,9 @@ test('the probe lists, for a past run, the files the job would fetch, with no re
     const pdf = path.join(resources, '01-solicitation-rfp.pdf');
     await fs.writeFile(pdf, pdfWithLinks(Object.values(LINKS)));
     await fs.writeFile(path.join(resources, '_document-manifest.json'), JSON.stringify({ source_path: NEWPORT_NEWS_POSTING, documents: [
-      { source: 'highergov', source_file_name: 'rfp.pdf', local_path: pdf, downloaded: true, signature: 'pdf', role: 'solicitation' },
+      // Saved before a tier move: the path is stale, the file name isn't.
+      { source: 'highergov', source_file_name: 'rfp.pdf', local_file_name: path.basename(pdf), local_path: '/home/azureuser/old-tier/rfp.pdf',
+        downloaded: true, signature: 'pdf', role: 'solicitation' },
     ] }));
     const audit = path.join(workspace, 'reports', 'new-rfp-qualification', 'audit');
     await fs.mkdir(audit, { recursive: true });

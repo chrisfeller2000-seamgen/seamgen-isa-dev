@@ -80,7 +80,7 @@ test('Friday run: a dead linked file leaves the RFP scored, and the report says 
   assert.equal(line.documents.status, 'full-text');
   assert.deepEqual(line.documents.linked.files.map(file => [file.name, file.outcome]),
     [['Synthetic_Security_Requirements.txt', 'downloaded'], ['Responsible_AI_Requirements.txt', 'failed']]);
-  assert.equal(entry.linkedNote, "The RFP links a requirements file (Responsible AI Requirements) that couldn't be downloaded; get it from the agency posting.");
+  assert.equal(entry.linkedNote, "The RFP links a requirements file (Responsible AI Requirements) that wasn't downloaded; get it from the agency posting.");
   assert.ok(['strong', 'worth'].includes(entry.tier), entry.tier);
   assert.match(markdown, /- Not read: The RFP links a requirements file \(Responsible AI Requirements\)/);
 });
