@@ -124,7 +124,9 @@ test('the budget spaces requests to a host and stops the run at its limits', asy
   await budget.wait('b.gov');
   assert.deepEqual(slept, [1500]);
   assert.deepEqual([budget.startRfp(), budget.startRfp(), budget.startRfp()], [true, true, false]);
+  // The clock starts at the first RFP.
   const timed = createPostingBudget({ totalMs: 1000, now: () => clock });
+  assert.equal(timed.startRfp(), true);
   clock += 1000;
   assert.equal(timed.startRfp(), false);
 });

@@ -15,7 +15,7 @@ import zlib from 'node:zlib';
 import { READABLE_EXTENSIONS } from './document-text.mjs';
 import { chooseLocalFileName, classifyDocumentRecord, detectSignature, documentStem } from './highergov-document-flow.mjs';
 import { distinctive, words } from './rfp-hubspot-match.mjs';
-import { PORTAL_ACCESS_TEXT, hostOf, portalFor } from './rfp-portals.mjs';
+import { PORTALS, PORTAL_ACCESS_TEXT, hostOf, portalFor } from './rfp-portals.mjs';
 
 // Honest about what it is, in the form sites expect from a browser-compatible client.
 export const USER_AGENT = 'Mozilla/5.0 (compatible; SeamgenISA-RFP/1.0)';
@@ -47,17 +47,21 @@ export const OUTCOMES = ['documents-found', 'skipped-known-portal', 'login-requi
   'budget-exhausted', 'no-posting-url', 'not-attempted'];
 
 // One per run. Spreads requests to a host at least `perHostDelayMs` apart, stops after
-// `maxRfps` RFPs or `totalMs`, and remembers hosts that rate-limited or challenged us.
+// `maxRfps` RFPs or `totalMs`, and remembers hosts that rate-limited or challenged us. The
+// clock starts at the first RFP: the budget is made when the run starts, and scoring before
+// the first RFP that needs it can take longer than `totalMs` (review of PR #103).
 export function createPostingBudget({ totalMs = 15 * 60 * 1000, maxRfps = 30, perHostDelayMs = 2000,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now() } = {}) {
-  const started = now();
+  let started = null;
   const lastRequest = new Map(), blocked = new Map(), robots = new Map();
   let rfps = 0;
+  const overTime = () => started !== null && now() - started >= totalMs;
   return {
     robots,
-    exhausted: () => rfps >= maxRfps || now() - started >= totalMs,
+    exhausted: () => rfps >= maxRfps || overTime(),
     startRfp() {
-      if (rfps >= maxRfps || now() - started >= totalMs) return false;
+      if (rfps >= maxRfps || overTime()) return false;
+      if (started === null) started = now();
       rfps += 1;
       return true;
     },
@@ -329,6 +333,13 @@ export function postingRowMatchesRfp(text, { number = '', title = '' } = {}) {
 
 const EXPECTS_ZIP = new Set(['.docx', '.xlsx', '.xlsm']);
 
+async function writeFileAtomically(localPath, buffer) {
+  await fs.mkdir(path.dirname(localPath), { recursive: true });
+  const temp = `${localPath}.tmp-${crypto.randomUUID()}`;
+  await fs.writeFile(temp, buffer);
+  await fs.rename(temp, localPath);
+}
+
 /**
  * Fetches the RFP's documents from its agency posting, anonymously. `highergovRows` are the
  * manifest rows HigherGov gave (their PDFs are read for a portal summary's links and their
@@ -481,12 +492,7 @@ export async function fetchPostingDocuments({ postingUrl, highergovRows = [], re
     if (!dryRun && total + answer.buffer.length > RFP_BYTES) { outcome.skipped.overCap += 1; continue; }
     total += answer.buffer.length;
     const localPath = path.join(resourcesDir || '', fileName);
-    if (!dryRun) {
-      await fs.mkdir(path.dirname(localPath), { recursive: true });
-      const temp = `${localPath}.tmp-${crypto.randomUUID()}`;
-      await fs.writeFile(temp, answer.buffer);
-      await fs.rename(temp, localPath);
-    }
+    if (!dryRun) await writeFileAtomically(localPath, answer.buffer);
     knownHashes.add(hash);
     rows.push({ ...base, source_file_name: record.file_name, ...classifyDocumentRecord(record), local_file_name: fileName, local_path: dryRun ? '' : localPath,
       content_type: contentType, size_bytes: answer.buffer.length, downloaded: !dryRun, signature: signatureOf,
@@ -496,4 +502,149 @@ export async function fetchPostingDocuments({ postingUrl, highergovRows = [], re
   if (outcome.downloaded) return finish('documents-found', '', rows);
   if (loginPages) return finish('login-required', 'The document links led to a sign-in page.', rows);
   return finish('no-documents-listed', 'The posting lists files, but none could be downloaded.', rows);
+}
+
+// Files an RFP links to from inside its own PDFs (spec 2026-12-14__rfp-linked-attachments).
+// December 14: Newport News's RFP linked its Responsible AI Requirements as a Word file on
+// OpenGov's public file storage. The job never read it, so every score said part of the
+// scope wasn't read. This step reads the link targets in a complete set's saved PDFs and
+// fetches requirement files from the agency's own site or a portal's listed file host, with
+// the posting step's limits. A linked file is extra evidence only: it is never the
+// solicitation and never a required document, so a dead link can't make a complete set
+// incomplete. The Friday job runs it only with RFP_LINKED_FETCH_ENABLED on; with it off, the
+// plan is still made, with no request, so the audit shows what would have been fetched.
+const MAX_LINKED_FILES = 5;
+const MAX_LINKED_PDFS = 10;
+// Name words that mark a linked file as requirements, beside what classifyDocumentRecord
+// calls `requirements`. Forms, certifications and contracts are never fetched. The security
+// words cover Maryland's "Cybersecurity Guidelines" and TSA's CUI and security training
+// clauses (December 11). They are here, not in the classifier, so HigherGov's own sets are
+// classified as before.
+const LINKED_REQUIREMENT_NAME = /\b(?:requirements?|specifications?|scope|statement of work|sow|security|cybersecurity|safeguarding|technical)\b/;
+// File hosts listed for this step (`linkedHosts` in rfp-portals.mjs): OpenGov's storage bucket
+// only, as decided December 15. Add one only after a probe.
+const LINKED_FILE_HOSTS = new Set(PORTALS.flatMap(portal => portal.linkedHosts.map(host => host.toLowerCase())));
+// What a linked fetch can come to, per file. 'not-attempted' is the flag-off outcome and
+// 'probed' a dry run's.
+export const LINKED_OUTCOMES = ['downloaded', 'probed', 'not-attempted', 'login-required', 'failed', 'too-large', 'unsupported',
+  'duplicate', 'robots-disallowed', 'budget-exhausted'];
+
+// The agency's own site, for an RFP whose posting the job may request at all: a portal that
+// needs an account, or a listing with no posting link, gives none.
+function agencySiteOf(postingUrl) {
+  if (knownPostingOutcome(postingUrl)) return '';
+  return siteOf(new URL(String(postingUrl)).hostname);
+}
+
+/**
+ * The linked files worth fetching for one RFP, decided without any request. `rows` are the
+ * set's manifest rows; the links are read from its downloaded PDFs, solicitation included.
+ * Returns { pdfs, links, chosen, skipped, allowed }: `chosen` are { name, url, kind } to
+ * fetch; `skipped` are { name, host, reason } with reason 'host', 'not-requirements',
+ * 'duplicate' or 'limit'. URLs stay in memory: a signed link's query string is a token.
+ */
+export async function planLinkedDocuments({ rows = [], postingUrl = '' } = {}) {
+  const agencySite = agencySiteOf(postingUrl);
+  const allowed = url => {
+    const host = url.hostname.toLowerCase();
+    return (Boolean(agencySite) && siteOf(host) === agencySite) || LINKED_FILE_HOSTS.has(host);
+  };
+  // A posting file that isn't about this RFP (`match: 'unmatched'`, another bid on a city's
+  // board) is never read: its links are another RFP's.
+  const pdfRows = rows.filter(row => row?.downloaded && row.local_path && row.match !== 'unmatched'
+    && (row.signature === 'pdf' || /\.pdf$/i.test(row.local_path))).slice(0, MAX_LINKED_PDFS);
+  const knownStems = new Set(rows.map(documentStem).filter(Boolean));
+  const seen = new Set(), candidates = [], skipped = [];
+  let pdfs = 0;
+  for (const row of pdfRows) {
+    const buffer = await fs.readFile(row.local_path).catch(() => null);
+    if (!buffer || buffer.length > FILE_BYTES) continue;
+    pdfs += 1;
+    for (const link of extractPdfLinks(buffer).links) {
+      let url;
+      try { url = new URL(link); } catch { continue; }
+      url.hash = '';
+      // Web pages, email links and anchors aren't files; they are not counted at all.
+      if (!looksLikeFile(url) || seen.has(url.href)) continue;
+      seen.add(url.href);
+      const name = fileNameOf(url);
+      const host = url.hostname.toLowerCase();
+      if (!allowed(url)) { skipped.push({ name, host, reason: 'host' }); continue; }
+      const kind = classifyDocumentRecord({ file_name: name });
+      const words = name.toLowerCase().replace(/[_.-]+/g, ' ');
+      if (kind.role === 'form' || (kind.role !== 'requirements' && !LINKED_REQUIREMENT_NAME.test(words))) {
+        skipped.push({ name, host, reason: 'not-requirements' });
+        continue;
+      }
+      if (knownStems.has(documentStem({ source_file_name: name }))) { skipped.push({ name, host, reason: 'duplicate' }); continue; }
+      candidates.push({ name, url, kind });
+    }
+  }
+  candidates.sort((a, b) => b.kind.priority - a.kind.priority);
+  for (const item of candidates.slice(MAX_LINKED_FILES)) skipped.push({ name: item.name, host: item.url.hostname.toLowerCase(), reason: 'limit' });
+  return { pdfs, links: seen.size, chosen: candidates.slice(0, MAX_LINKED_FILES), skipped, allowed };
+}
+
+/**
+ * Fetches the requirement files an RFP links to from its own PDFs (planLinkedDocuments).
+ * Returns { linked, rows }: `linked` is the audit summary ({ pdfs, links, fetched, files,
+ * skipped }, names and hosts only); `rows` are manifest rows for the files saved, marked
+ * `source: 'linked'`, never `required` and never the solicitation. With `enabled` false no
+ * request is made and each chosen file is listed as 'not-attempted'.
+ */
+export async function fetchLinkedDocuments({ rows = [], postingUrl = '', resourcesDir, startIndex = 0, budget, enabled = false,
+  fetchImpl = globalThis.fetch, dryRun = false } = {}) {
+  const plan = await planLinkedDocuments({ rows, postingUrl });
+  const linked = { pdfs: plan.pdfs, links: plan.links, fetched: 0, files: [], skipped: plan.skipped };
+  const note = (item, outcome, extra = {}) => linked.files.push({ name: item.name, host: item.url.hostname.toLowerCase(), outcome, ...extra });
+  if (!enabled || !plan.chosen.length) {
+    for (const item of plan.chosen) note(item, 'not-attempted');
+    return { linked, rows: [] };
+  }
+  if (!budget.startRfp()) {
+    for (const item of plan.chosen) note(item, 'budget-exhausted');
+    return { linked, rows: [] };
+  }
+  const context = { fetchImpl, budget, allowed: plan.allowed };
+  const knownHashes = new Set(rows.map(row => row?.hash).filter(Boolean));
+  const saved = [];
+  let total = 0;
+  for (const item of plan.chosen) {
+    const host = item.url.hostname.toLowerCase();
+    if (budget.blockedOutcome(host)) { note(item, 'failed', { reason: budget.blockedOutcome(host) }); continue; }
+    if (!robotsAllows(await robotsFor(item.url, context), item.url.pathname)) { note(item, 'robots-disallowed'); continue; }
+    const answer = await politeGet(item.url, { ...context, maxBytes: FILE_BYTES, peekBytes: dryRun ? 1024 : 0 });
+    if (answer.loginRedirect) { note(item, 'login-required'); continue; }
+    if (answer.overCap) { note(item, 'too-large'); continue; }
+    if (answer.status === 429) budget.block(host, 'rate-limited');
+    // An expired signature on a storage link answers 403; it is a failure, never retried.
+    if (answer.error || answer.offSite || !(answer.status >= 200 && answer.status < 300)) {
+      note(item, 'failed', { status: answer.status ?? null });
+      continue;
+    }
+    const contentType = answer.headers?.get?.('content-type') || '';
+    const signature = detectSignature(answer.buffer);
+    // A sign-in or error page served where the file was expected.
+    if (signature === 'html' || /text\/html/i.test(contentType)) { note(item, 'login-required'); continue; }
+    const record = { file_name: dispositionName(answer.headers) || item.name, content_type: contentType };
+    // Named as requirements even when the name reads like an RFP: a linked file is never the solicitation.
+    const fileName = chooseLocalFileName({ record, index: startIndex + saved.length }).replace(/^(\d+)-solicitation-/, '$1-requirements-');
+    if (signature === 'zip' && !EXPECTS_ZIP.has(path.extname(fileName).toLowerCase())) { note(item, 'unsupported'); continue; }
+    if (dryRun) { note(item, 'probed', { signature }); continue; }
+    const hash = crypto.createHash('sha256').update(answer.buffer).digest('hex');
+    if (knownHashes.has(hash)) { note(item, 'duplicate'); continue; }
+    if (total + answer.buffer.length > RFP_BYTES) { note(item, 'too-large'); continue; }
+    total += answer.buffer.length;
+    knownHashes.add(hash);
+    const localPath = path.join(resourcesDir || '', fileName);
+    await writeFileAtomically(localPath, answer.buffer);
+    const kind = classifyDocumentRecord(record);
+    saved.push({ source: 'linked', source_host: host, fetched_from: storedUrl(item.url), source_document_id: '', source_file_name: record.file_name,
+      ...kind, role: kind.role === 'solicitation' ? 'requirements' : kind.role, required: false,
+      local_file_name: fileName, local_path: localPath, content_type: contentType, size_bytes: answer.buffer.length, downloaded: true,
+      signature, document_status: 'downloaded', extracted: false, extracted_text_chars: 0, hash });
+    note(item, 'downloaded', { bytes: answer.buffer.length });
+  }
+  linked.fetched = saved.length;
+  return { linked, rows: saved };
 }

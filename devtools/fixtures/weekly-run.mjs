@@ -62,6 +62,21 @@ const POSTING_FILES = {
   '/files/Other RFP Solicitation.txt': 'other.txt',
 };
 
+// ISA_RFP_LINKED_SCENARIO=1: HigherGov's set for the portal also has a PDF notice whose links
+// point to a requirements file on the agency's site (example.test), one on OpenGov's storage,
+// and a certification form there. The OpenGov file answers 403 when the scenario is 'dead'.
+const LINKED_SCENARIO = process.env.ISA_RFP_LINKED_SCENARIO || '';
+const OPENGOV_STORAGE = 'government-project.s3.us-west-2.amazonaws.com';
+const LINKED_NOTICE = Buffer.from(`%PDF-1.4
+1 0 obj << /S /URI /URI (https://example.test/files/Synthetic_Security_Requirements.txt) >> endobj
+2 0 obj << /S /URI /URI (https://${OPENGOV_STORAGE}/1/Responsible_AI_Requirements.txt?X-Amz-Signature=fixture-token) >> endobj
+3 0 obj << /S /URI /URI (https://${OPENGOV_STORAGE}/1/Byrd_Anti-Lobbying_Certification-_Solicitation_OpenGov.pdf) >> endobj
+%%EOF`);
+const LINKED_FILES = {
+  'example.test/files/Synthetic_Security_Requirements.txt': 'Security requirements: the portal must use single sign-on and encrypt data at rest.\n',
+  [`${OPENGOV_STORAGE}/1/Responsible_AI_Requirements.txt`]: 'Responsible AI requirements: no generative AI may process resident case data.\n',
+};
+
 const DOCUMENTS = {
   '/solicitation.txt': `Request for Proposal: Synthetic Case Management Portal
 The agency seeks a custom-built, accessible case management portal with a secure data migration and API integration.
@@ -86,7 +101,20 @@ globalThis.fetch = async (input, init = {}) => {
     return Response.json({ results: [
       { id: 'document-1', file_name: 'Synthetic RFP Solicitation.txt', content_type: 'text/plain', download_url: 'https://fixture.invalid/solicitation.txt' },
       { id: 'document-2', file_name: 'Statement of Work Requirements.txt', content_type: 'text/plain', download_url: 'https://fixture.invalid/requirements.txt' },
+      ...(LINKED_SCENARIO && url.searchParams.get('related_key') === 'fixture-portal-documents'
+        ? [{ id: 'document-3', file_name: 'Synthetic Notice.pdf', content_type: 'application/pdf', download_url: 'https://fixture.invalid/notice.pdf' }] : []),
     ] });
+  }
+  if (url.hostname === 'fixture.invalid' && url.pathname === '/notice.pdf') return new Response(LINKED_NOTICE, { headers: { 'content-type': 'application/pdf' } });
+  // Linked files. Anything but a GET fails the run; every request is logged to stderr so the
+  // test can tell which were made.
+  if (LINKED_SCENARIO && [OPENGOV_STORAGE, 'example.test'].includes(url.hostname)) {
+    if ((init.method || 'GET') !== 'GET') throw new Error(`The weekly run sent a ${init.method} to ${url.hostname}.`);
+    process.stderr.write(`[fixture] linked request ${url.hostname}${url.pathname}\n`);
+    if (url.pathname === '/robots.txt') return new Response('not found', { status: 404 });
+    if (LINKED_SCENARIO === 'dead' && url.hostname === OPENGOV_STORAGE) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
+    const body = LINKED_FILES[`${url.hostname}${url.pathname}`];
+    return body ? new Response(body, { headers: { 'content-type': 'text/plain' } }) : new Response('not found', { status: 404 });
   }
   if (url.hostname === 'fixture.invalid' && DOCUMENTS[url.pathname]) {
     return new Response(DOCUMENTS[url.pathname], { headers: { 'content-type': 'text/plain' } });

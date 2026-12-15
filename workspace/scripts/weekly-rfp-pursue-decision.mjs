@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createAssessmentContext } from './rfp-deadline.mjs';
 import { auditDocuments, auditRecord, auditSkippedRecord, createAuditLog } from './rfp-audit.mjs';
 import { extractDocumentText } from './document-text.mjs';
-import { createPostingBudget, fetchPostingDocuments, postingRowMatchesRfp, postingWithoutFetch } from './posting-documents.mjs';
+import { createPostingBudget, fetchLinkedDocuments, fetchPostingDocuments, postingRowMatchesRfp, postingWithoutFetch } from './posting-documents.mjs';
 import { RFP_PIPELINE_ID, findHubSpotDeal } from './rfp-hubspot-match.mjs';
 import { DOCUMENT_FETCH_THRESHOLD, intakeText, unscoredRfp } from './rfp-scoring-policy.mjs';
 import { createModelOutageGuard, createOpenClawJudge, scoreRfp } from './rfp-scoring-judgment.mjs';
@@ -54,6 +54,10 @@ const DOCUMENT_FETCH_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(proces
 // solicitation (posting-documents.mjs). Off until a measured run shows what it finds; with
 // it off, the report still names a known login portal from rfp-portals.mjs.
 const POSTING_FETCH_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(process.env.RFP_POSTING_FETCH_ENABLED || '').toLowerCase());
+// Anonymous requests for requirement files an RFP links to from inside its own PDFs, on the
+// agency's site or a listed file host (fetchLinkedDocuments). Separate from the posting flag:
+// it reads only links the agency put in its RFP. Off until a probe and one measured Friday.
+const LINKED_FETCH_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(process.env.RFP_LINKED_FETCH_ENABLED || '').toLowerCase());
 const FULL_QUALIFY_REQUIRE_DOCS = !['0', 'false', 'no'].includes(String(process.env.RFP_FULL_QUALIFY_REQUIRE_DOCS || 'true').toLowerCase());
 const FULL_QUALIFY_MIN_DAYS = Number.parseInt(process.env.RFP_FULL_QUALIFY_MIN_DAYS || '10', 10) || 10;
 const FULL_QUALIFY_MIN_VALUE = Number.parseInt(process.env.RFP_FULL_QUALIFY_MIN_VALUE || '100000', 10) || 100000;
@@ -1562,6 +1566,9 @@ export async function extractManifestEvidence(manifest, resourcesDir, { cache = 
     if (!row.extracted) continue;
     // Re-classify with the text: agencies often name the RFP after the project.
     Object.assign(row, classifyDocumentRecord({ file_name: row.source_file_name || row.local_file_name, text }));
+    // A file linked from inside the RFP is extra evidence: never the solicitation, never
+    // required, so it can't change whether the set is complete (fetchLinkedDocuments).
+    if (row.source === 'linked') Object.assign(row, { role: row.role === 'solicitation' ? 'requirements' : row.role, required: false });
     // A city's bid board lists every open bid's files. One that isn't about this RFP is kept
     // on the manifest but never scored and never stands in for its solicitation.
     if (row.match_required) {
@@ -1717,6 +1724,8 @@ async function main() {
   const outage = createModelOutageGuard();
   // Shared by every agency-posting request: per-site spacing and a cap on the run's time.
   const postingBudget = createPostingBudget();
+  // Its own budget for linked files, so the two steps never use up each other's time.
+  const linkedBudget = createPostingBudget({ maxRfps: 40 });
 
   for (let i = 0; i < candidatePaths.length; i += 1) {
     const candidatePath = candidatePaths[i];
@@ -1854,6 +1863,35 @@ async function main() {
       }
     }
 
+    // Requirement files the RFP links to from inside its own PDFs (fetchLinkedDocuments). Only
+    // a complete set is scored, so only a complete set's links are read. With the flag off, the
+    // files it would fetch are still listed in the audit, with no request.
+    let linked = null;
+    if (extracted?.completeness.complete) {
+      const rows = extracted.manifest.documents;
+      const attempt = await fetchLinkedDocuments({ rows, postingUrl: candidate.portalUrl, resourcesDir, startIndex: rows.length,
+        budget: linkedBudget, enabled: LINKED_FETCH_ENABLED })
+        .catch((error) => {
+          // Extra evidence only: a failure leaves the set as it was and never stops the run.
+          process.stderr.write(`[rfp-linked] step failed for ${slug}: ${String(error?.message || error).replace(/https?:\/\/\S+/g, '[url]').slice(0, 200)}\n`);
+          return { linked: null, rows: [] };
+        });
+      linked = attempt.linked;
+      if (attempt.rows.length) {
+        const merged = { ...extracted.manifest, documents: [...rows, ...attempt.rows] };
+        await writeManifest(merged);
+        invalidateQualificationEvidenceCache(slug, resourcesDir);
+        extracted = await extractManifestEvidence(merged, resourcesDir, { cache: extractionCache, rfp: rfpMatch });
+      }
+      if (linked) {
+        extracted.manifest.linked = linked;
+        await writeManifest(extracted.manifest);
+        if (LINKED_FETCH_ENABLED && linked.files.length) {
+          process.stderr.write(`[rfp-linked] ${slug} links=${linked.links} chosen=${linked.files.length} saved=${linked.fetched}\n`);
+        }
+      }
+    }
+
     if (!extracted) {
       await persistCandidateState(candidatePath, {
         preliminary_score: preliminaryScore,
@@ -1877,13 +1915,13 @@ async function main() {
     }
 
     const scoringBundle = await scoreCandidateFromText({ candidate, runDate, documents: extracted.documents, completeness, outage });
-    const documentsRead = auditDocuments('full-text', extracted.manifest, posting);
+    const documentsRead = auditDocuments('full-text', extracted.manifest, posting, linked);
     await persistValidatedScore(candidatePath, { preliminaryScore, result: scoringBundle,
       manifestPath: path.join(resourcesDir, '_document-manifest.json'), runDate });
     const qualifies = scoringBundle.qualification_status === 'qualified' && Number.isFinite(scoringBundle.total)
       && scoringBundle.total >= FULL_QUALIFY_THRESHOLD;
     if (!qualifies) {
-      await addEntry({ final: scoringBundle, documentStatus: 'full-text', posting, documents: documentsRead });
+      await addEntry({ final: scoringBundle, documentStatus: 'full-text', posting, linked, documents: documentsRead });
       continue;
     }
 
@@ -1922,7 +1960,7 @@ async function main() {
       }
       documentsLink = driveFolder.folderUrl || '';
     }
-    await addEntry({ final: scoringBundle, documentStatus: 'full-text', documentsLink, hubspotDeal, posting, documents: documentsRead });
+    await addEntry({ final: scoringBundle, documentStatus: 'full-text', documentsLink, hubspotDeal, posting, linked, documents: documentsRead });
   }
 
   if (process.env.RFP_REPORT_WEEK_OF) process.stderr.write(`[weekly-rfp] late delivery: counted as week ${week}; deadlines count from ${runDate}\n`);

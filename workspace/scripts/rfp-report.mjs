@@ -395,7 +395,7 @@ function placement({ preliminary, final, documentStatus, posting = null }) {
  * One results-file entry per RFP. `preliminary` is the weekly job's preliminary result
  * ({ status, preview }); `final` is the full-text result when documents were scored.
  */
-export function reportEntry({ candidate, preliminary, final = null, documentStatus = 'metadata-only', hubspotDeal = '', documentsLink = '', posting = null }) {
+export function reportEntry({ candidate, preliminary, final = null, documentStatus = 'metadata-only', hubspotDeal = '', documentsLink = '', posting = null, linked = null }) {
   const frontmatter = candidate?.frontmatter || {};
   const prelim = preliminary?.preview || {};
   const result = final || prelim;
@@ -442,6 +442,8 @@ export function reportEntry({ candidate, preliminary, final = null, documentStat
     // The agency posting's site and what the attempt to read it found, when one was made.
     portal: posting ? { name: posting.portal || null, access: posting.access || null, outcome: posting.outcome } : null,
     documentsNote: place.reason === 'documents' ? postingNote(posting) : null,
+    // A requirements file the RFP links to that the linked-file step tried and couldn't get.
+    linkedNote: final ? linkedNote(linked) : null,
     notes: flags.map(flag => firstSentence(flag.reason)).filter(Boolean).slice(0, 2),
     sensitive: firstSentence(flags.find(flag => flag.type === 'sensitive-industry')?.reason) || null,
     deadline: deadlineOf(result.timeline),
@@ -449,6 +451,22 @@ export function reportEntry({ candidate, preliminary, final = null, documentStat
     budget,
     longShot: place.tier === 'worth' && (questions.length >= 2 || (budget.low !== null && budget.low < MINIMUM_DEAL)),
   };
+}
+
+// Outcomes that leave a linked requirements file unread with the step switched on: a failed
+// download, or one never tried this run (robots.txt, the run's budget). 'not-attempted' (the
+// flag is off) and 'duplicate' (already in the set) are not misses.
+const LINKED_MISSES = new Set(['login-required', 'failed', 'too-large', 'unsupported', 'robots-disallowed', 'budget-exhausted']);
+
+// A linked file's name as people read it: underscores as spaces, no extension.
+const linkedFileLabel = name => String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** "The RFP links X that wasn't downloaded; …", or null when nothing was missed. */
+export function linkedNote(linked) {
+  const missed = (linked?.files || []).filter(file => LINKED_MISSES.has(file.outcome)).map(file => linkedFileLabel(file.name)).filter(Boolean);
+  if (!missed.length) return null;
+  const names = missed.length === 1 ? `a requirements file (${missed[0]})` : `requirements files (${missed.join('; ')})`;
+  return `The RFP links ${names} that ${missed.length === 1 ? "wasn't" : "weren't"} downloaded; get ${missed.length === 1 ? 'it' : 'them'} from the agency posting.`;
 }
 
 function postingNote(posting) {
@@ -979,6 +997,7 @@ export function renderMarkdown(results) {
     entry.questions.length ? `- ${plural(entry.questions.length, 'Open question', 'Open questions')}: ${entry.questions.join(' ')}` : null,
     entry.agencyQuestion ? `- Question for the agency: ${entry.agencyQuestion}` : null,
     entry.notes.length ? `- Also note: ${entry.notes.join(' ')}` : null,
+    entry.linkedNote ? `- Not read: ${entry.linkedNote}` : null,
     link(entry) ? `- Links: ${link(entry)}` : null,
     '',
   ].filter(line => line !== null);

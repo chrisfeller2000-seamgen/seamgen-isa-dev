@@ -93,6 +93,16 @@ function classifyDocumentRecord(record = {}) {
     required = false;
     priority = 20;
   }
+  // A signed statement named after the solicitation is still a form: Newport News's OpenGov
+  // RFP linked "Byrd_Anti-Lobbying_Certification-_Solicitation_OpenGov.pdf" (December 11).
+  // Only a signed statement's own wording counts, and never over text that reads as the RFP:
+  // an RFP for lobbying services is still the RFP.
+  if (role === 'solicitation' && !looksLikeSolicitationText(record.text)
+      && /\b(anti lobbying|lobbying (?:certification|disclosure)|non collusion|affidavits?|w ?9|debarment certification|drug free workplace)\b/.test(haystack)) {
+    role = 'form';
+    required = false;
+    priority = 20;
+  }
 
   return { role, required, priority };
 }

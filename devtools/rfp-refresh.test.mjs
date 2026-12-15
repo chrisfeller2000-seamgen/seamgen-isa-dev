@@ -54,7 +54,7 @@ function fakeGog() {
 // manifest, a candidate.md copy, and the Drive link in a Friday report.
 const RFP_BODY = '%PDF solicitation';
 const SOW_BODY = '%PDF scope of work';
-async function buildingWorkspace({ fridayLink = true } = {}) {
+async function buildingWorkspace({ fridayLink = true, linked = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'isa-refresh-'));
   const dir = path.join(root, 'RFPs', '3-building', 'city-portal');
   await fs.mkdir(path.join(dir, 'resources'), { recursive: true });
@@ -64,6 +64,8 @@ async function buildingWorkspace({ fridayLink = true } = {}) {
     candidate_slug: 'city-portal', candidate_title: 'City Permit Portal', version_key: 'v1', opp_key: 'opp-portal', documents: [
       { source: 'highergov', source_file_name: 'RFP.pdf', local_file_name: '01-solicitation-RFP.pdf', size_bytes: Buffer.byteLength(RFP_BODY), downloaded: true },
       { source: 'highergov', source_file_name: 'SOW.pdf', local_file_name: '02-requirements-SOW.pdf', size_bytes: Buffer.byteLength(SOW_BODY), downloaded: true },
+      // A file the Friday job fetched from a link inside the RFP: never on HigherGov's list.
+      ...(linked ? [{ source: 'linked', source_file_name: 'Responsible_AI_Requirements.docx', local_file_name: '03-requirements-Responsible_AI_Requirements.docx', size_bytes: 9, downloaded: true }] : []),
     ] }));
   await fs.writeFile(path.join(dir, 'candidate.md'), '---\ntitle: City Permit Portal\nagency_name: City of Example\nopp_key: opp-portal\nversion_key: v1\ndue_date: 2026-11-02\n---\n');
   await fs.writeFile(path.join(dir, '_stage.json'), JSON.stringify({ slug: 'city-portal', title: 'City Permit Portal', stage: '3-building', history: [] }));
@@ -114,6 +116,22 @@ test('a quiet Tuesday sends nothing and touches no Drive folder', async () => {
     assert.deepEqual(await readJson(path.join(root, 'reports', 'rfp-refresh', 'latest.json')), report);
     const state = await readJson(path.join(root, 'RFPs', '3-building', 'city-portal', REFRESH_FILE));
     assert.deepEqual([state.dueDate, state.documents.length, state.history.length], ['2026-11-02', 2, 0]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a file linked from inside the RFP is not read as removed from HigherGov', async () => {
+  const { root } = await buildingWorkspace({ linked: true });
+  resetRfpFolderCache();
+  try {
+    fakeHigherGov({ versions: () => [version('v1', '2026-10-05', '2026-11-02')], documents: () => [doc('RFP.pdf', RFP_BODY), doc('SOW.pdf', SOW_BODY)], files: () => ({}) });
+    const { gog } = fakeGog();
+    const sent = [];
+    const report = await runScheduled({ apiKey: 'k', workspace: root, gog, send: async text => sent.push(text), now: new Date('2026-11-24T15:00:00Z') });
+    assert.deepEqual([report.results[0].removed, sent], [[], []]);
+    const state = await readJson(path.join(root, 'RFPs', '3-building', 'city-portal', REFRESH_FILE));
+    assert.deepEqual(state.documents.map(item => item.name), ['RFP.pdf', 'SOW.pdf']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

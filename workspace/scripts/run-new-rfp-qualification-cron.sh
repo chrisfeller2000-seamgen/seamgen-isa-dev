@@ -20,6 +20,10 @@ export RFP_DOCUMENT_FETCH_ENABLED="${RFP_DOCUMENT_FETCH_ENABLED:-1}"
 # own posting anonymously (posting-documents.mjs): at most 30 RFPs and 15 minutes a run, no
 # logins. Off until a measured run shows what it finds; turning it on is this line, set to 1.
 export RFP_POSTING_FETCH_ENABLED="${RFP_POSTING_FETCH_ENABLED:-0}"
+# Requirement files an RFP links to from inside its own PDFs (posting-documents.mjs
+# fetchLinkedDocuments): the agency's site or a listed file host, at most 5 per RFP, no logins.
+# Off until a probe and one measured Friday; with it off the audit lists what it would fetch.
+export RFP_LINKED_FETCH_ENABLED="${RFP_LINKED_FETCH_ENABLED:-0}"
 
 # If the run fails at any point, including the checks below, tell the sales group once, so
 # a missing Friday update isn't mistaken for "nothing found". Error details stay in the log.

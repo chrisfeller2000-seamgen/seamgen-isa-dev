@@ -14,6 +14,9 @@
 //   by-request     the agency sends the documents by email on request
 //   api            documents come from an API the job doesn't call yet
 //   not-a-posting  the link is a notice (a newspaper), not a posting with documents
+// `documentHosts` are file hosts the posting step follows links to for this portal's postings.
+// `linkedHosts` are file hosts the linked-file step may fetch from when any RFP's PDF links
+// there (posting-documents.mjs fetchLinkedDocuments); each is added only after a probe.
 // `fetch: false` means the job never requests the site. `verified` is the last date someone
 // saw the behavior; null means it comes from the portal's own help pages only. Add a
 // portal from the hosts that miss most in the weekly audit (`npm run rfp:posting-probe`).
@@ -27,7 +30,10 @@ export const PORTALS = [
     note: '"Only registered RAMP users will be able to view and download documents."' },
   { id: 'nyscr', name: 'NYS Contract Reporter', hosts: ['nyscr.ny.gov'], access: 'free-account', fetch: false, verified: null },
   { id: 'bonfire', name: 'Bonfire', hosts: ['bonfirehub.com'], access: 'free-account', fetch: false, verified: null },
-  { id: 'opengov', name: 'OpenGov Procurement', hosts: ['procurement.opengov.com'], access: 'free-account', fetch: false, verified: null },
+  // The portal needs an account, but files an RFP links to sit on a public storage bucket:
+  // Newport News's Responsible AI Requirements downloaded from it with no login (December 14).
+  { id: 'opengov', name: 'OpenGov Procurement', hosts: ['procurement.opengov.com'], access: 'free-account', fetch: false,
+    linkedHosts: ['government-project.s3.us-west-2.amazonaws.com'], verified: '2026-12-14' },
   { id: 'bidnet', name: 'BidNet Direct', hosts: ['bidnetdirect.com'], access: 'free-account', fetch: false, verified: null },
   { id: 'planetbids', name: 'PlanetBids', hosts: ['planetbids.com'], access: 'free-account', fetch: false, verified: null },
   // "Checking your browser" to an anonymous request, November 3.
@@ -48,11 +54,11 @@ export const PORTALS = [
   { id: 'jaggaer', name: 'Jaggaer', hosts: ['sciquest.com', 'jaggaer.com'], access: 'mixed', fetch: true,
     adapter: 'jaggaer-summary', documentHosts: ['bids01.jaggaer.com'], verified: '2026-09-09' },
   { id: 'oracle', name: 'Oracle supplier portal', hosts: ['oraclecloud.com'], access: 'mixed', fetch: true, verified: null },
-].map(portal => ({ adapter: null, documentHosts: [], note: '', ...portal }));
+].map(portal => ({ adapter: null, documentHosts: [], linkedHosts: [], note: '', ...portal }));
 
 export const ACCESS_VALUES = ['public', 'mixed', 'free-account', 'paid', 'bot-check', 'js-only', 'by-request', 'api', 'not-a-posting', 'unknown'];
 
-const UNKNOWN = Object.freeze({ id: 'unknown', name: '', hosts: [], access: 'unknown', fetch: true, adapter: null, documentHosts: [], verified: null, note: '' });
+const UNKNOWN = Object.freeze({ id: 'unknown', name: '', hosts: [], access: 'unknown', fetch: true, adapter: null, documentHosts: [], linkedHosts: [], verified: null, note: '' });
 
 export function hostOf(url) {
   try {
