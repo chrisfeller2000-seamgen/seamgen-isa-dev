@@ -190,9 +190,14 @@ function normalizeRfpCore(value = '') {
     .trim();
 }
 
-// Words every agency name shares, which can't tell two agencies apart.
+// Words every agency name shares, which can't tell two agencies apart. December 18: the
+// cross-listing check (solicitationMatch) added the words of department, school and college
+// names, so "Information Technology" and "Career and Technology Center" don't make two
+// counties' agencies the same.
 const GENERIC_AGENCY_WORDS = new Set(['city', 'county', 'of', 'the', 'state', 'department', 'dept', 'town', 'village', 'district', 'office', 'board',
-  'authority', 'public', 'and', 'for', 'agency', 'commission', 'division', 'services', 'government']);
+  'authority', 'public', 'and', 'for', 'agency', 'commission', 'division', 'services', 'government',
+  'service', 'township', 'borough', 'bureau', 'council', 'administration', 'information', 'technology', 'career', 'center', 'centre',
+  'school', 'schools', 'college', 'university', 'community', 'unified', 'independent', 'consolidated', 'municipal', 'metropolitan', 'regional']);
 const agencyWords = (value) => normalizeSearchText(value).split(' ').filter((word) => word.length > 2 && !GENERIC_AGENCY_WORDS.has(word));
 function sameAgency(a = '', b = '') {
   const left = normalizeSearchText(a);
@@ -235,18 +240,22 @@ function buildRfpKey(title = '', issuer = '') {
 }
 
 // The RFP number a solicitation states near its top: "REQUEST FOR PROPOSAL\nNo. 2027-15",
-// "RFP #26-0042", "Solicitation Number: ITB-115". With "No.", "Number" or "#" any value with
-// a digit counts. Without one, it must look like a number: two or more digits and a hyphen,
-// slash or underscore ("RFP 2027-15"). That keeps out a bare year ("RFP 2027 Website"), a
-// version ("RFP v2.0") and an amount ("Bid 1.5 million"). A date is never a number.
-const RFP_NUMBER = /\b(?:request\s+for\s+(?:proposals?|qualifications|quotes?|quotations|bids?)|rfp|rfq|rfi|ifb|itb|solicitation|bid|invitation\s+(?:to|for)\s+bids?)\s*(no\.?|number|num\.?|#)?\s*[:\-–]?\s*([A-Z0-9][A-Z0-9\-–_./]*)/gi;
+// "RFP #26-0042", "Solicitation Number: ITB-115", "Request for Proposal (RFP) No. 2027-15".
+// With "No.", "Number" or "#" any value with a digit counts. Without one, it must look like a
+// number: four or more digits, a hyphen, slash or underscore, and a digit in its last part
+// ("RFP 2027-15"). That keeps out a bare year ("RFP 2027 Website"), a version ("RFP v2.0"),
+// an amount ("Bid 1.5 million") and a phrase ("RFP 10-year hosting", "24/7 support"). A date
+// is never a number.
+const RFP_NUMBER = /\b(?:request\s+for\s+(?:proposals?|qualifications|quotes?|quotations|bids?)|rfp|rfq|rfi|ifb|itb|solicitation|bid|invitation\s+(?:to|for)\s+bids?)(?:\s*\(\s*[A-Z]{2,4}\s*\))?\s*(no\.?|number|num\.?|#)?\s*[:\-–]?\s*([A-Z0-9][A-Z0-9\-–_./]*)/gi;
 
 export function solicitationNumber(text = '') {
   const head = String(text).slice(0, 4000);
   for (const match of head.matchAll(RFP_NUMBER)) {
     const value = match[2].replace(/–/g, '-').replace(/[-_./]+$/, '').toUpperCase();
     if (!/\d/.test(value) || value.length < 3 || /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(value)) continue;
-    if (match[1] || (/[-_/]/.test(value) && (value.match(/\d/g) || []).length >= 2 && !/^V\d/.test(value))) return value;
+    if (match[1]) return value;
+    const digits = (value.match(/\d/g) || []).length;
+    if (/[-_/]/.test(value) && digits >= 4 && /\d/.test(value.split(/[-_/]/).pop()) && !/^V\d/.test(value)) return value;
   }
   return '';
 }
@@ -283,11 +292,15 @@ export function solicitationKeys({ manifest, documents = [], state = '', due = '
 }
 
 /**
- * The earlier RFP these keys match (`seen`: key → { title, slug }) and how, for the audit
- * line; null when none.
+ * The earlier RFP these keys match (`seen`: key → { title, slug, agency }) and how, for the
+ * audit line; null when none. An RFP number alone is weak: agencies in one state reuse
+ * simple numbers ("RFP No. 2027-01"), so a number match also needs the same agency by
+ * sameAgency(), the rule the keyless-RFP match uses: one name contains the other, or they
+ * share a word that isn't generic. "Dorchester County Career and Technology Center"
+ * contains "Dorchester County". A file or text match needs no agency check.
  */
-export function solicitationMatch(keys = [], seen = new Map()) {
-  const key = keys.find(item => seen.has(item));
+export function solicitationMatch(keys = [], seen = new Map(), { agency = '' } = {}) {
+  const key = keys.find(item => seen.has(item) && (!item.startsWith('number:') || sameAgency(agency, seen.get(item).agency)));
   if (!key) return null;
   const how = key.startsWith('file:') ? 'the same solicitation file'
     : key.startsWith('text:') ? 'the same solicitation text'
@@ -1935,7 +1948,7 @@ async function main() {
     if (extracted?.completeness.complete) {
       solicitation = solicitationKeys({ manifest: extracted.manifest, documents: extracted.documents,
         state: candidate.frontmatter?.pop_state, due: candidate.frontmatter?.due_date });
-      const same = solicitationMatch(solicitation, seenSolicitations);
+      const same = solicitationMatch(solicitation, seenSolicitations, { agency: issuer });
       if (same) {
         // Its files were read, so the audit lists them, and candidate.md says why it has no
         // score instead of looking like a listing still waiting for one.
@@ -2003,7 +2016,7 @@ async function main() {
     // Usable: a total, or a validated No-bid. An unscored result (model outage, rejected
     // answer, Needs documents) leaves the RFP open for a later copy to be scored.
     if (Number.isFinite(scoringBundle.total) || (scoringBundle.judgments && scoringBundle.recommendation === 'No-bid')) {
-      for (const key of solicitation) seenSolicitations.set(key, { title, slug });
+      for (const key of solicitation) seenSolicitations.set(key, { title, slug, agency: issuer });
     }
     const documentsRead = auditDocuments('full-text', extracted.manifest, posting, linked);
     await persistValidatedScore(candidatePath, { preliminaryScore, result: scoringBundle,

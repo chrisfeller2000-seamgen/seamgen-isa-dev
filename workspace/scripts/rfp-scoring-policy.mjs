@@ -456,13 +456,16 @@ function requiredDocuments(judgment, sources, phase) {
 // standards, amendments and diagrams are never made scope by name (the November 13 cases),
 // and a model's "true" is never taken away. OpenGov's "Response required" marker is not
 // used: it sits on every upload, including the bidder's own proposal and pricing table.
-const NOT_SCOPE_NAME = /\b(insurance|pric(e|es|ing)|cost|fees?|rate sheet|certificat\w*|affidavit|questionnaire|bond|w-?9|references?|addend(um|a)|amendments?|q ?& ?a|questions and answers|diagrams?|polic(y|ies)|manual|standards?|guidelines?|ordinance|survey|forms?|evaluation|scoring|raci|responsibilit(y|ies))\b/i;
+const NOT_SCOPE_NAME = /\b(insurance|pric(e|es|ing)|cost|fees?|rate sheet|certificat\w*|affidavit|questionnaire|bond|w ?9|references?|addend(um|a)|amendments?|q ?& ?a|questions and answers|diagrams?|polic(y|ies)|manual|standards?|guidelines?|ordinance|survey|forms?|evaluation|scoring|raci|responsibilit(y|ies))\b/i;
 const SCOPE_NAME = /\b((requirements?|response|functional|technical|specifications?)( (traceability|compliance))? matri(x|ces)|statement of work|scope of (work|services)|sow|specifications?|(functional|technical|business|system|software|solution|minimum|project|service) requirements)\b/i;
 
 /** True when a required document defines (part of) the work: the model said so, or its name does. */
 export function definesScope(requirement) {
   if (requirement?.scope === true) return true;
-  const name = norm(requirement?.name).replace(/_+/g, ' ');
+  // File names come as Technical_Response_Matrix.xlsx, Statement-of-Work.pdf or
+  // TechnicalResponseMatrix.xlsx: separators become spaces and run-together words are split.
+  const name = norm(String(requirement?.name ?? '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[-_.]+/g, ' '));
   return Boolean(name) && SCOPE_NAME.test(name) && !NOT_SCOPE_NAME.test(name);
 }
 

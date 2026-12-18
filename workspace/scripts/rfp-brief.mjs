@@ -412,10 +412,13 @@ export async function briefInputs(slug, { workspace = workspaceDir(), now = new 
   const docs = await rfpDocuments(slug, { workspace });
   const scoring = await scoringJudgment(slug, { workspace });
   const judgments = scoring?.judgments || {};
-  // Scope documents the scoring found named but not saved (no document IDs behind them), by
-  // the scoring policy's rule (definesScope) so the brief and the weekly report agree.
-  const missing = list(judgments.requiredDocuments).filter(item => definesScope(item) &&!list(item.documentIds).length).map(item => clean(item.name)).filter(Boolean);
+  // Scope documents the scoring found named but not saved (no document IDs behind them). A
+  // full-text answer (it has scopeRead) uses the scoring policy's rule (definesScope), so the
+  // brief and the weekly report agree. A listing-stage answer only names documents to
+  // retrieve, which the policy never treats as scope, so only its own scope flag counts.
   const scopeRead = judgments.scopeRead && typeof judgments.scopeRead.read === 'boolean' ? judgments.scopeRead : null;
+  const isScope = scopeRead ? definesScope : item => item?.scope === true;
+  const missing = list(judgments.requiredDocuments).filter(item => isScope(item) && !list(item.documentIds).length).map(item => clean(item.name)).filter(Boolean);
   const capability = await savedCapability(slug, { workspace });
   const openRows = capability ? capability.rows.filter(row => row.status === 'never' || capability.unanswered.includes(row.n))
     .map(row => ({ n: row.n, operation: row.operation, status: capability.unanswered.includes(row.n) ? 'unanswered' : 'never' })) : [];

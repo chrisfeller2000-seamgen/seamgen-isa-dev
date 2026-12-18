@@ -98,13 +98,21 @@ test('Friday run: the same RFP number is a different RFP on another due date, or
   }
 });
 
+test('Friday run: the same RFP number, due date and state from an unrelated agency is a different RFP', async () => {
+  const { entries, duplicates } = await runCrossListed('other-agency');
+  assert.equal(entries.length, 2);
+  assert.equal(duplicates.length, 0);
+});
+
 test('Friday run: a copy is scored when the first listing of the same RFP ended unscored', async () => {
-  // Candidates are read in folder order, so the casework listing comes first; its full-text
-  // answer is rejected, and the portal listing must still be scored rather than skipped.
-  const { entries, scored, duplicates } = await runCrossListed('file', { ISA_RFP_FIXTURE_FULLTEXT_REJECT: 'casework' });
+  // Whichever listing reaches full-text scoring first has its answer rejected; the other must
+  // still be scored rather than skipped as its duplicate.
+  const { entries, scored, duplicates, stderr } = await runCrossListed('file', { ISA_RFP_FIXTURE_FULLTEXT_REJECT: 'first' });
+  const rejected = stderr.match(/\[fixture\] full-text answer rejected for (\S+)/)[1];
   assert.equal(duplicates.length, 0);
   assert.equal(entries.length, 2);
-  assert.deepEqual(scored.map(entry => entry.title), ['Synthetic Case Management Portal']);
+  assert.equal(scored.length, 1);
+  assert.notEqual(scored[0].slug, rejected);
 });
 
 test('the RFP number is read from the top of the solicitation, and a bare year is not one', () => {
@@ -119,6 +127,12 @@ test('the RFP number is read from the top of the solicitation, and a bare year i
   assert.equal(solicitationNumber('RFP v2.0 for website hosting'), '');
   assert.equal(solicitationNumber('Bid 1.5 million in improvements'), '');
   assert.equal(solicitationNumber('RFP V2-1 draft'), '');
+  // A heading that names the acronym in brackets.
+  assert.equal(solicitationNumber('REQUEST FOR PROPOSAL (RFP) No. 2027-15 Website Redesign'), '2027-15');
+  assert.equal(solicitationNumber('Invitation for Bid (IFB) #26-0042'), '26-0042');
+  // Ordinary phrases are not numbers.
+  assert.equal(solicitationNumber('RFP 10-year managed hosting'), '');
+  assert.equal(solicitationNumber('RFP 24/7 support desk'), '');
   assert.equal(solicitationNumber(`${'x '.repeat(2500)}RFP No. 99-1`), '');
 });
 
@@ -138,7 +152,15 @@ test('solicitation keys need a solicitation, and a number only counts with a rea
   const a = solicitationKeys({ manifest: { primary_document: { local_file_name: 'a.pdf', hash: '1' } }, documents: [{ file: 'a.pdf', text: long }] });
   assert.equal(a[0], 'file:1');
   const b = solicitationKeys({ manifest: { primary_document: { local_file_name: 'b.pdf', hash: '2' } }, documents: [{ file: 'b.pdf', text: `  ${long.toUpperCase()}` }] });
-  const first = { title: 'First', slug: 'first' };
-  assert.deepEqual(solicitationMatch(b, new Map(a.map(key => [key, first]))), { title: 'First', slug: 'first', how: 'the same solicitation text' });
+  const first = { title: 'First', slug: 'first', agency: 'City of Fresno' };
+  assert.deepEqual(solicitationMatch(b, new Map(a.map(key => [key, first])), { agency: 'Kern County' }),
+    { ...first, how: 'the same solicitation text' });
   assert.equal(solicitationMatch(['file:zzz'], new Map([['file:abc', first]])), null);
+
+  // A number match also needs the same agency by sameAgency() (Dorchester, Dec 18).
+  const seen = new Map([['number:SC|2027-02-04|2027-15', { title: 'County Website Redesign', slug: 'a', agency: 'Dorchester County Career and Technology Center' }]]);
+  assert.match(solicitationMatch(['number:SC|2027-02-04|2027-15'], seen, { agency: 'Dorchester County' }).how, /RFP number 2027-15/);
+  for (const agency of ['Charleston County', 'County of Horry Department of Information Technology', '']) {
+    assert.equal(solicitationMatch(['number:SC|2027-02-04|2027-15'], seen, { agency }), null, agency);
+  }
 });

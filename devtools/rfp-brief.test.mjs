@@ -199,6 +199,15 @@ test('--inputs gives unread scope documents, open capability rows and the steps'
     assert.ok(inputs.steps.some(step => /scope documents that were never saved: Appendix B/.test(step)));
     assert.ok(inputs.steps.some(step => /capability check has 1 row/.test(step)));
     assert.match(inputs.steps.at(-1), /never send it to anyone/);
+
+    // A full-text answer uses the scoring policy's name rule, so a requirements matrix the
+    // model called scope: false is still a missing scope document.
+    const saveJudgments = value => fs.writeFile(path.join(folderOf(workspace), 'candidate.md'), `---\ntitle: "Laguna"\nscoring_judgments: "${escape(value)}"\n---\n`);
+    await saveJudgments({ scopeRead: { read: true, reason: 'The RFP describes the work.' }, requiredDocuments: [{ name: 'Technical-Response-Matrix.xlsx', scope: false, documentIds: [] }] });
+    assert.deepEqual((await briefInputs(SLUG, { workspace, now: NOW })).scope.missing, ['Technical-Response-Matrix.xlsx']);
+    // A listing-stage answer (no scopeRead) only names documents to retrieve: not scope.
+    await saveJudgments({ requiredDocuments: [{ name: 'Attachment B Statement of Work', documentIds: [] }] });
+    assert.deepEqual((await briefInputs(SLUG, { workspace, now: NOW })).scope.missing, []);
   } finally {
     await fs.rm(workspace, { recursive: true, force: true });
   }

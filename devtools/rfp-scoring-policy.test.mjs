@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { alignmentCases } from './fixtures/rfp-alignment-cases.mjs';
 import { companySources, fixturePolicies, recordedJudgment, referenceJudgment } from './fixtures/rfp-recorded-judgments.mjs';
-import { CATEGORY_BANDS, DOCUMENT_FETCH_THRESHOLD, assessProjectValue, definesScope, documentEvidence,finalizeRfpScore, intakeText, scoringSources } from '../workspace/scripts/rfp-scoring-policy.mjs';
+import { CATEGORY_BANDS, DOCUMENT_FETCH_THRESHOLD, assessProjectValue, definesScope, documentEvidence, finalizeRfpScore, intakeText, scoringSources } from '../workspace/scripts/rfp-scoring-policy.mjs';
 import { createAssessmentContext } from '../workspace/scripts/rfp-deadline.mjs';
 import { createModelOutageGuard, createOpenClawJudge, describeScoringFailure, scoreRfp } from '../workspace/scripts/rfp-scoring-judgment.mjs';
 import { persistValidatedScore, readPortalCandidate, scoreCandidateFromText, shouldFetchDocuments } from '../workspace/scripts/weekly-rfp-pursue-decision.mjs';
@@ -609,6 +609,8 @@ test("a requirements document is part of the scope by its name, whatever the mod
 
   for (const name of ['Attachment B Statement of Work', 'Exhibit 2 - Scope of Services', 'Appendix C Functional Requirements', 'Technical Specifications.pdf',
     'Requirements Traceability Matrix', 'Attachment D SOW', 'Solution Requirements Matrix.xlsx', 'Requirements Compliance Matrix',
+    // The same names as files: hyphenated, dotted or run together.
+    'Technical-Response-Matrix.xlsx', 'TechnicalResponseMatrix.xlsx', 'Statement-of-Work.pdf', 'Attachment.B.Scope.of.Work.docx', 'RFPFunctionalRequirements.pdf',
     // Kept as scope on December 18, after a December 11 replay turned this one up.
     'Appendix E — Minimum Requirements']) {
     assert.equal(definesScope({ name, scope: false }), true, name);
@@ -618,7 +620,8 @@ test("a requirements document is part of the scope by its name, whatever the mod
   // isn't the work, and a bare "Technical Response" is OpenGov's slot for the bidder's proposal.
   for (const name of ['Electronic Pricing Table', 'Insurance Requirements Addendum', 'Vendor Questionnaire', 'Cost Proposal Form',
     'Technical Response Form', 'North Carolina Statewide Information Security Manual', 'Appendix B workflow diagrams', 'Technical Proposal',
-    'Evaluation Scoring Matrix', 'RACI Matrix', 'Responsibility Matrix', 'Compliance Matrix', 'Technical Response']) {
+    'Evaluation Scoring Matrix', 'RACI Matrix', 'Responsibility Matrix', 'Compliance Matrix', 'Technical Response',
+    'Evaluation-Scoring-Matrix.xlsx', 'Pricing_Specifications_Form.pdf', 'W-9 Specifications']) {
     assert.equal(definesScope({ name, scope: false }), false, name);
   }
   assert.equal(definesScope({ name: 'Attachment 4', scope: true }), true);

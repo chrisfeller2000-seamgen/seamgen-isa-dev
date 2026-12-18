@@ -8,13 +8,19 @@ await installRecordedJudge();
 // change that with ISA_RFP_FIXTURE_GATE2_FAIL (slug words, comma-separated, '' for none),
 // and ISA_RFP_FIXTURE_NO_MODEL=1 fails any scoring call, to prove a step makes none.
 const gate2Fail = (process.env.ISA_RFP_FIXTURE_GATE2_FAIL ?? 'renewal').split(',').filter(Boolean);
-// ISA_RFP_FIXTURE_FULLTEXT_REJECT (a slug word): the full-text answer for that RFP is not JSON,
-// so it is rejected, retried once and left unscored. Its listing score is unaffected.
-const fullTextReject = process.env.ISA_RFP_FIXTURE_FULLTEXT_REJECT || '';
+// ISA_RFP_FIXTURE_FULLTEXT_REJECT=first: every full-text answer for the first RFP to reach
+// full-text scoring is not JSON, so it is rejected, retried once and left unscored, whichever
+// listing the run happens to read first. Listing scores are unaffected.
+const fullTextReject = process.env.ISA_RFP_FIXTURE_FULLTEXT_REJECT === 'first';
+let firstFullText = null;
 globalThis[Symbol.for('isa.rfp.testJudge')] = async ({ input, prompt }) => {
   if (process.env.ISA_RFP_FIXTURE_NO_MODEL === '1') throw new Error('This step must not call the model.');
-  if (fullTextReject && input.phase === 'full-text' && input.candidate.slug.includes(fullTextReject)) {
-    return { text: 'not a judgment', model: 'synthetic-recorded-judgment' };
+  if (fullTextReject && input.phase === 'full-text') {
+    firstFullText ??= input.candidate.slug;
+    if (input.candidate.slug === firstFullText) {
+      process.stderr.write(`[fixture] full-text answer rejected for ${firstFullText}\n`);
+      return { text: 'not a judgment', model: 'synthetic-recorded-judgment' };
+    }
   }
   const choice = gate2Fail.some(word => input.candidate.slug.includes(word)) ? { gate2: false } : {};
   // The recorded judgment cites the whole candidate body; cite the listing's summary line,
@@ -60,21 +66,22 @@ const LISTINGS = [
 // 'cover': the same short file (a portal's templated cover sheet), which identifies nothing.
 // 'number': each listing's solicitation is a different file stating the same RFP number.
 // 'other-due': the same number, but the second listing is due on another date. 'no-state':
-// the same number and due date, but neither listing names a state.
+// the same number and due date, but neither listing names a state. 'other-agency': the same
+// number, due date and state from an agency whose name shares no distinctive word.
 const CROSS_LISTED = process.env.ISA_RFP_CROSS_LISTED || '';
 const STATE = CROSS_LISTED === 'no-state' ? undefined : 'CA';
 if (CROSS_LISTED) {
   for (const listing of LISTINGS) listing.pop_state = STATE;
   LISTINGS.push({
     version_key: 'fixture-casework-v1', opp_key: 'fixture-casework', title: 'Casework Portal Replacement and Hosting',
-    agency: { agency_name: 'Example Public Agency Records Division' }, captured_date: '2026-10-08',
+    agency: { agency_name: CROSS_LISTED === 'other-agency' ? 'Northfield Water District' : 'Example Public Agency Records Division' }, captured_date: '2026-10-08',
     due_date: CROSS_LISTED === 'other-due' ? '2026-12-14' : '2026-11-30', val_est_low: '180000', pop_state: STATE,
     ai_summary: 'The agency wants a custom case management portal with data migration, API integration, accessibility, workflow design, and implementation services.',
     path: 'https://example.test/synthetic-casework', source_path: 'https://example.test/state-bid-board',
     document_path: 'https://www.highergov.com/api-external/document/?api_key=fixture-key&related_key=fixture-casework-documents',
   });
 }
-const solicitationPath = relatedKey => (['number', 'other-due', 'no-state'].includes(CROSS_LISTED)
+const solicitationPath = relatedKey => (['number', 'other-due', 'no-state', 'other-agency'].includes(CROSS_LISTED)
   ? (relatedKey === 'fixture-casework-documents' ? '/numbered-b.txt' : '/numbered-a.txt')
   : CROSS_LISTED === 'file' ? '/long-solicitation.txt' : '/solicitation.txt');
 
