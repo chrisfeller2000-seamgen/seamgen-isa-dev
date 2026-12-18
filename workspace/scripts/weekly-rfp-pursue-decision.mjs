@@ -190,9 +190,14 @@ function normalizeRfpCore(value = '') {
     .trim();
 }
 
-// Words every agency name shares, which can't tell two agencies apart.
+// Words every agency name shares, which can't tell two agencies apart. December 18: the
+// cross-listing check (solicitationMatch) added the words of department, school and college
+// names, so "Information Technology" and "Career and Technology Center" don't make two
+// counties' agencies the same.
 const GENERIC_AGENCY_WORDS = new Set(['city', 'county', 'of', 'the', 'state', 'department', 'dept', 'town', 'village', 'district', 'office', 'board',
-  'authority', 'public', 'and', 'for', 'agency', 'commission', 'division', 'services', 'government']);
+  'authority', 'public', 'and', 'for', 'agency', 'commission', 'division', 'services', 'government',
+  'service', 'township', 'borough', 'bureau', 'council', 'administration', 'information', 'technology', 'career', 'center', 'centre',
+  'school', 'schools', 'college', 'university', 'community', 'unified', 'independent', 'consolidated', 'municipal', 'metropolitan', 'regional']);
 const agencyWords = (value) => normalizeSearchText(value).split(' ').filter((word) => word.length > 2 && !GENERIC_AGENCY_WORDS.has(word));
 function sameAgency(a = '', b = '') {
   const left = normalizeSearchText(a);
@@ -232,6 +237,75 @@ function buildRfpKey(title = '', issuer = '') {
   const cleanedIssuer = normalizeSearchText(issuer);
   const cleanedTitle = normalizeRfpCore(title) || removeGenericRfpWords(title) || normalizeSearchText(title);
   return normalizeSearchText([cleanedIssuer, cleanedTitle].filter(Boolean).join(' '));
+}
+
+// The RFP number a solicitation states near its top: "REQUEST FOR PROPOSAL\nNo. 2027-15",
+// "RFP #26-0042", "Solicitation Number: ITB-115", "Request for Proposal (RFP) No. 2027-15".
+// With "No.", "Number" or "#" any value with a digit counts. Without one, it must look like a
+// number: four or more digits, a hyphen, slash or underscore, and a digit in its last part
+// ("RFP 2027-15"). That keeps out a bare year ("RFP 2027 Website"), a version ("RFP v2.0"),
+// an amount ("Bid 1.5 million") and a phrase ("RFP 10-year hosting", "24/7 support"). A date
+// is never a number.
+const RFP_NUMBER = /\b(?:request\s+for\s+(?:proposals?|qualifications|quotes?|quotations|bids?)|rfp|rfq|rfi|ifb|itb|solicitation|bid|invitation\s+(?:to|for)\s+bids?)(?:\s*\(\s*[A-Z]{2,4}\s*\))?\s*(no\.?|number|num\.?|#)?\s*[:\-–]?\s*([A-Z0-9][A-Z0-9\-–_./]*)/gi;
+
+export function solicitationNumber(text = '') {
+  const head = String(text).slice(0, 4000);
+  for (const match of head.matchAll(RFP_NUMBER)) {
+    const value = match[2].replace(/–/g, '-').replace(/[-_./]+$/, '').toUpperCase();
+    if (!/\d/.test(value) || value.length < 3 || /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(value)) continue;
+    if (match[1]) return value;
+    const digits = (value.match(/\d/g) || []).length;
+    if (/[-_/]/.test(value) && digits >= 4 && /\d/.test(value.split(/[-_/]/).pop()) && !/^V\d/.test(value)) return value;
+  }
+  return '';
+}
+
+/**
+ * Keys that identify the solicitation an RFP's documents hold, for catching one RFP listed
+ * twice. December 18: HigherGov listed Dorchester County's website RFP (No. 2027-15) once
+ * from South Carolina's bid board, under "Dorchester County Career and Technology Center",
+ * and once from the county's OpenGov portal with a reworded title. buildRfpKey (agency and
+ * title) saw two RFPs, so both were downloaded and scored and the report had two Strong
+ * Pursues for one bid. The documents settle it: the same solicitation file, the same
+ * solicitation text, or the same stated RFP number with the same due date in the same state.
+ * A set with no solicitation gives no keys and is never called a duplicate.
+ */
+export function solicitationKeys({ manifest, documents = [], state = '', due = '' } = {}) {
+  const primary = manifest?.primary_document;
+  if (!primary) return [];
+  const keys = [];
+  const names = [primary.local_file_name, primary.source_file_name].filter(Boolean);
+  const text = documents.find(doc => names.includes(doc.file))?.text || '';
+  const words = text.toLowerCase().replace(/\s+/g, ' ').trim();
+  // Short text is often a portal's templated cover page or instructions sheet, the same file
+  // for every RFP it posts, so neither the file nor its text identifies the RFP.
+  if (words.length >= 2000) {
+    if (primary.hash) keys.push(`file:${primary.hash}`);
+    keys.push(`text:${crypto.createHash('sha256').update(words).digest('hex')}`);
+  }
+  const number = solicitationNumber(text);
+  // Only a real two-letter state: candidate.md writes a missing pop_state as "unknown", and
+  // every listing without a state would otherwise share it.
+  const place = normalizeText(state).toUpperCase(), date = normalizeText(due);
+  if (number && /^[A-Z]{2}$/.test(place) && /^\d{4}-\d{2}-\d{2}$/.test(date)) keys.push(`number:${place}|${date}|${number}`);
+  return keys;
+}
+
+/**
+ * The earlier RFP these keys match (`seen`: key → { title, slug, agency }) and how, for the
+ * audit line; null when none. An RFP number alone is weak: agencies in one state reuse
+ * simple numbers ("RFP No. 2027-01"), so a number match also needs the same agency by
+ * sameAgency(), the rule the keyless-RFP match uses: one name contains the other, or they
+ * share a word that isn't generic. "Dorchester County Career and Technology Center"
+ * contains "Dorchester County". A file or text match needs no agency check.
+ */
+export function solicitationMatch(keys = [], seen = new Map(), { agency = '' } = {}) {
+  const key = keys.find(item => seen.has(item) && (!item.startsWith('number:') || sameAgency(agency, seen.get(item).agency)));
+  if (!key) return null;
+  const how = key.startsWith('file:') ? 'the same solicitation file'
+    : key.startsWith('text:') ? 'the same solicitation text'
+      : `RFP number ${key.split('|')[2]}, same due date and state`;
+  return { ...seen.get(key), how };
 }
 
 function isPrimaryRfpFile(name = '') {
@@ -1708,8 +1782,10 @@ async function main() {
     process.stderr.write(`[weekly-rfp] HubSpot deals loaded: ${hubspotDeals.length}\n`);
     return hubspotDeals;
   };
-  // The first title scored for each RFP, so a duplicate's audit line can name it.
+  // The first title scored for each RFP, so a duplicate's audit line can name it: by agency
+  // and title before scoring, and by solicitationKeys once the documents are read.
   const seenRfpKeys = new Map();
+  const seenSolicitations = new Map();
   // RFPs someone moved to Shortlisted, Building or Submitted, by opp_key. A new version
   // of one is listed once in the report's inProgress list, not scored, downloaded or picked.
   const inProgress = await scanRfpsInProgress({ workspace: WORKSPACE }).catch((error) => {
@@ -1735,14 +1811,15 @@ async function main() {
     const title = cleanName(frontTitle || slug);
     const issuer = cleanName(frontIssuer || '');
     const rfpKey = buildRfpKey(title, issuer);
+    const skippedListing = () => ({
+      slug, versionKey: candidate.frontmatter?.version_key, oppKey: candidate.frontmatter?.opp_key, title, agency: issuer,
+      captured: candidate.frontmatter?.captured_date, due: candidate.frontmatter?.due_date,
+      links: { highergov: candidate.sourceUrl || '', posting: candidate.portalUrl || '' }, listingText: intakeText(candidate.body) || null,
+    });
     // The same RFP posted twice is scored once. This check used to run after the listing
     // was scored, so each duplicate cost a model call whose answer was thrown away.
     if (rfpKey && seenRfpKeys.has(rfpKey)) {
-      await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: seenRfpKeys.get(rfpKey), listing: {
-        slug, versionKey: candidate.frontmatter?.version_key, oppKey: candidate.frontmatter?.opp_key, title, agency: issuer,
-        captured: candidate.frontmatter?.captured_date, due: candidate.frontmatter?.due_date,
-        links: { highergov: candidate.sourceUrl || '', posting: candidate.portalUrl || '' }, listingText: intakeText(candidate.body) || null,
-      } }));
+      await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: seenRfpKeys.get(rfpKey), listing: skippedListing() }));
       continue;
     }
     if (rfpKey) seenRfpKeys.set(rfpKey, title);
@@ -1863,6 +1940,27 @@ async function main() {
       }
     }
 
+    // The same RFP under another listing (solicitationKeys): its documents show it, so it is
+    // skipped before linked files are fetched and before the full-text score, and the report
+    // has one entry. The first listing that got a usable full-text score is the one kept: its
+    // keys are saved only then (below), so a copy whose first listing ended unscored is scored.
+    let solicitation = [];
+    if (extracted?.completeness.complete) {
+      solicitation = solicitationKeys({ manifest: extracted.manifest, documents: extracted.documents,
+        state: candidate.frontmatter?.pop_state, due: candidate.frontmatter?.due_date });
+      const same = solicitationMatch(solicitation, seenSolicitations, { agency: issuer });
+      if (same) {
+        // Its files were read, so the audit lists them, and candidate.md says why it has no
+        // score instead of looking like a listing still waiting for one.
+        await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: same.title, duplicateBy: same.how, listing: skippedListing(),
+          documents: auditDocuments('full-text', extracted.manifest, posting) }));
+        await persistCandidateState(candidatePath, { preliminary_score: preliminaryScore, final_score: null, score: null,
+          document_status: 'full-text', qualification_status: 'duplicate', status: 'duplicate', duplicate_of: same.slug });
+        process.stderr.write(`[weekly-rfp] same RFP as "${same.title}" (${same.how}), not scored again: ${displayTitle}\n`);
+        continue;
+      }
+    }
+
     // Requirement files the RFP links to from inside its own PDFs (fetchLinkedDocuments). Only
     // a complete set is scored, so only a complete set's links are read. With the flag off, the
     // files it would fetch are still listed in the audit, with no request.
@@ -1915,6 +2013,11 @@ async function main() {
     }
 
     const scoringBundle = await scoreCandidateFromText({ candidate, runDate, documents: extracted.documents, completeness, outage });
+    // Usable: a total, or a validated No-bid. An unscored result (model outage, rejected
+    // answer, Needs documents) leaves the RFP open for a later copy to be scored.
+    if (Number.isFinite(scoringBundle.total) || (scoringBundle.judgments && scoringBundle.recommendation === 'No-bid')) {
+      for (const key of solicitation) seenSolicitations.set(key, { title, slug, agency: issuer });
+    }
     const documentsRead = auditDocuments('full-text', extracted.manifest, posting, linked);
     await persistValidatedScore(candidatePath, { preliminaryScore, result: scoringBundle,
       manifestPath: path.join(resourcesDir, '_document-manifest.json'), runDate });
