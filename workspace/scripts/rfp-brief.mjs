@@ -36,6 +36,7 @@ import { parsePeople, savedCapability } from './rfp-capability.mjs';
 import { recordedDates } from './rfp-dates.mjs';
 import { findRfpFolders, workspaceDir } from './rfp-folders.mjs';
 import { scoringJudgment } from './rfp-questions.mjs';
+import { definesScope } from './rfp-scoring-policy.mjs';
 
 const LEDGER = /<!-- rfp-brief-ledger\n([\s\S]*?)\n-->/;
 const PEOPLE_FILE = path.join('resources', 'proposal-sources', 'Proposal - People.txt');
@@ -411,8 +412,9 @@ export async function briefInputs(slug, { workspace = workspaceDir(), now = new 
   const docs = await rfpDocuments(slug, { workspace });
   const scoring = await scoringJudgment(slug, { workspace });
   const judgments = scoring?.judgments || {};
-  // Scope documents the scoring found named but not saved (no document IDs behind them).
-  const missing = list(judgments.requiredDocuments).filter(item => item?.scope && !list(item.documentIds).length).map(item => clean(item.name)).filter(Boolean);
+  // Scope documents the scoring found named but not saved (no document IDs behind them), by
+  // the scoring policy's rule (definesScope) so the brief and the weekly report agree.
+  const missing = list(judgments.requiredDocuments).filter(item => definesScope(item) &&!list(item.documentIds).length).map(item => clean(item.name)).filter(Boolean);
   const scopeRead = judgments.scopeRead && typeof judgments.scopeRead.read === 'boolean' ? judgments.scopeRead : null;
   const capability = await savedCapability(slug, { workspace });
   const openRows = capability ? capability.rows.filter(row => row.status === 'never' || capability.unanswered.includes(row.n))

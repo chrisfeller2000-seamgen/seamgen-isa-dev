@@ -234,6 +234,59 @@ function buildRfpKey(title = '', issuer = '') {
   return normalizeSearchText([cleanedIssuer, cleanedTitle].filter(Boolean).join(' '));
 }
 
+// The RFP number a solicitation states near its top: "REQUEST FOR PROPOSAL\nNo. 2027-15",
+// "RFP #26-0042", "Solicitation Number: ITB-115". A bare year ("RFP 2027 Website") is not a
+// number: without "No.", "Number" or "#" the value must mix digits with a letter or a
+// separator.
+const RFP_NUMBER = /\b(?:request\s+for\s+(?:proposals?|qualifications|quotes?|quotations|bids?)|rfp|rfq|rfi|ifb|itb|solicitation|bid|invitation\s+(?:to|for)\s+bids?)\s*(no\.?|number|num\.?|#)?\s*[:\-–]?\s*([A-Z0-9][A-Z0-9\-–_./]*)/gi;
+
+export function solicitationNumber(text = '') {
+  const head = String(text).slice(0, 4000);
+  for (const match of head.matchAll(RFP_NUMBER)) {
+    const value = match[2].replace(/–/g, '-').replace(/[-_./]+$/, '').toUpperCase();
+    // A date ("Solicitation: 01/15/2027") is not a number.
+    if (!/\d/.test(value) || value.length < 3 || /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(value)) continue;
+    if (match[1] || /[A-Z]/.test(value) && /\d/.test(value) || /\d[-_./]\d/.test(value)) return value;
+  }
+  return '';
+}
+
+/**
+ * Keys that identify the solicitation an RFP's documents hold, for catching one RFP listed
+ * twice. December 18: HigherGov listed Dorchester County's website RFP (No. 2027-15) once
+ * from South Carolina's bid board, under "Dorchester County Career and Technology Center",
+ * and once from the county's OpenGov portal with a reworded title. buildRfpKey (agency and
+ * title) saw two RFPs, so both were downloaded and scored and the report had two Strong
+ * Pursues for one bid. The documents settle it: the same solicitation file, the same
+ * solicitation text, or the same stated RFP number with the same due date in the same state.
+ * A set with no solicitation gives no keys and is never called a duplicate.
+ */
+export function solicitationKeys({ manifest, documents = [], state = '', due = '' } = {}) {
+  const primary = manifest?.primary_document;
+  if (!primary) return [];
+  const keys = [];
+  if (primary.hash) keys.push(`file:${primary.hash}`);
+  const names = [primary.local_file_name, primary.source_file_name].filter(Boolean);
+  const text = documents.find(doc => names.includes(doc.file))?.text || '';
+  const words = text.toLowerCase().replace(/\s+/g, ' ').trim();
+  // Short text is often a portal's templated cover page, the same for every RFP it posts.
+  if (words.length >= 2000) keys.push(`text:${crypto.createHash('sha256').update(words).digest('hex')}`);
+  const number = solicitationNumber(text);
+  const place = normalizeText(state).toUpperCase(), date = normalizeText(due);
+  if (number && place && /^\d{4}-\d{2}-\d{2}$/.test(date)) keys.push(`number:${place}|${date}|${number}`);
+  return keys;
+}
+
+/** The earlier RFP these keys match (`seen`: key → title) and how, for the audit line; null when none. */
+export function solicitationMatch(keys = [], seen = new Map()) {
+  const key = keys.find(item => seen.has(item));
+  if (!key) return null;
+  const how = key.startsWith('file:') ? 'the same solicitation file'
+    : key.startsWith('text:') ? 'the same solicitation text'
+      : `RFP number ${key.split('|')[2]}, same due date and state`;
+  return { title: seen.get(key), how };
+}
+
 function isPrimaryRfpFile(name = '') {
   const text = normalizeText(name).toLowerCase();
   if (!text) return false;
@@ -1708,8 +1761,10 @@ async function main() {
     process.stderr.write(`[weekly-rfp] HubSpot deals loaded: ${hubspotDeals.length}\n`);
     return hubspotDeals;
   };
-  // The first title scored for each RFP, so a duplicate's audit line can name it.
+  // The first title scored for each RFP, so a duplicate's audit line can name it: by agency
+  // and title before scoring, and by solicitationKeys once the documents are read.
   const seenRfpKeys = new Map();
+  const seenSolicitations = new Map();
   // RFPs someone moved to Shortlisted, Building or Submitted, by opp_key. A new version
   // of one is listed once in the report's inProgress list, not scored, downloaded or picked.
   const inProgress = await scanRfpsInProgress({ workspace: WORKSPACE }).catch((error) => {
@@ -1735,14 +1790,15 @@ async function main() {
     const title = cleanName(frontTitle || slug);
     const issuer = cleanName(frontIssuer || '');
     const rfpKey = buildRfpKey(title, issuer);
+    const skippedListing = () => ({
+      slug, versionKey: candidate.frontmatter?.version_key, oppKey: candidate.frontmatter?.opp_key, title, agency: issuer,
+      captured: candidate.frontmatter?.captured_date, due: candidate.frontmatter?.due_date,
+      links: { highergov: candidate.sourceUrl || '', posting: candidate.portalUrl || '' }, listingText: intakeText(candidate.body) || null,
+    });
     // The same RFP posted twice is scored once. This check used to run after the listing
     // was scored, so each duplicate cost a model call whose answer was thrown away.
     if (rfpKey && seenRfpKeys.has(rfpKey)) {
-      await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: seenRfpKeys.get(rfpKey), listing: {
-        slug, versionKey: candidate.frontmatter?.version_key, oppKey: candidate.frontmatter?.opp_key, title, agency: issuer,
-        captured: candidate.frontmatter?.captured_date, due: candidate.frontmatter?.due_date,
-        links: { highergov: candidate.sourceUrl || '', posting: candidate.portalUrl || '' }, listingText: intakeText(candidate.body) || null,
-      } }));
+      await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: seenRfpKeys.get(rfpKey), listing: skippedListing() }));
       continue;
     }
     if (rfpKey) seenRfpKeys.set(rfpKey, title);
@@ -1861,6 +1917,21 @@ async function main() {
       if (POSTING_FETCH_ENABLED) {
         process.stderr.write(`[rfp-posting] ${posting.host || '-'} ${posting.portal || 'unlisted'} ${posting.outcome} listed=${posting.listed} saved=${posting.downloaded}\n`);
       }
+    }
+
+    // The same RFP under another listing (solicitationKeys): its documents show it, so it is
+    // skipped before linked files are fetched and before the full-text score, and the report
+    // has one entry. The first listing processed is the one kept.
+    if (extracted?.completeness.complete) {
+      const keys = solicitationKeys({ manifest: extracted.manifest, documents: extracted.documents,
+        state: candidate.frontmatter?.pop_state, due: candidate.frontmatter?.due_date });
+      const same = solicitationMatch(keys, seenSolicitations);
+      if (same) {
+        await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: same.title, duplicateBy: same.how, listing: skippedListing() }));
+        process.stderr.write(`[weekly-rfp] same RFP as "${same.title}" (${same.how}), not scored again: ${displayTitle}\n`);
+        continue;
+      }
+      for (const key of keys) seenSolicitations.set(key, title);
     }
 
     // Requirement files the RFP links to from inside its own PDFs (fetchLinkedDocuments). Only

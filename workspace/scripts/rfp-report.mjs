@@ -310,7 +310,9 @@ function blockersOf(final) {
   const missingScope = Array.isArray(final?.missing_scope) ? final.missing_scope.map(clean).filter(Boolean) : [];
   const scopeLine = missingScope.length ? [{
     text: firstSentence(`Part of the scope wasn't read (${missingScope.join('; ')}), so confirm it before bidding.`, BLOCKER_CHARS),
-    quote: quoteOf((judgment.requiredDocuments || []).filter(item => item?.scope && missingScope.includes(clean(item.name))).flatMap(item => item.evidence || [])),
+    // By name: missing_scope holds the policy's decision (definesScope), which can differ
+    // from the model's own scope flag.
+    quote: quoteOf((judgment.requiredDocuments || []).filter(item => missingScope.includes(clean(item?.name))).flatMap(item => item.evidence || [])),
   }] : [];
   const lines = open.map(key => {
     const reason = final.gateReasons?.find(item => item.gate === `Gate ${key.slice(4)}`)?.reason;

@@ -441,7 +441,26 @@ function requiredDocuments(judgment, sources, phase) {
     // (a specification, statement of work or requirements list) or is a form or addendum.
     if (phase !== 'preliminary' && typeof requirement.scope !== 'boolean') throw new Error(`Required document must say whether it defines the scope at ${at}.scope.`);
   }
-  return missing;
+  return phase === 'preliminary' ? missing : missing.map(requirement => ({ ...requirement, scope: definesScope(requirement) }));
+}
+
+// A requirements document by its name. December 18: Dorchester County's website RFP was
+// listed twice and scored twice from the same PDFs, both missing Technical_Response_Matrix.xlsx.
+// One answer called the matrix scope ("part of the scope wasn't read", a blocker), the other
+// a referenced document (a note), so only one copy carried the warning. The name now decides
+// it: a matrix, statement or scope of work, specification or technical requirements is scope
+// whatever the model said. Forms, pricing, insurance, policies, standards, amendments and
+// diagrams are never made scope by name (the November 13 cases), and a model's "true" is
+// never taken away. OpenGov's "Response required" marker is not used: it sits on every
+// upload, including the bidder's own proposal and pricing table.
+const NOT_SCOPE_NAME = /\b(insurance|pric(e|es|ing)|cost|fees?|rate sheet|certificat\w*|affidavit|questionnaire|bond|w-?9|references?|addend(um|a)|amendments?|q ?& ?a|questions and answers|diagrams?|polic(y|ies)|manual|standards?|guidelines?|ordinance|survey|forms?)\b/i;
+const SCOPE_NAME = /\b(matri(x|ces)|statement of work|scope of (work|services)|sow|specifications?|(functional|technical|business|system|software|solution|minimum|project|service) requirements|technical response)\b/i;
+
+/** True when a required document defines (part of) the work: the model said so, or its name does. */
+export function definesScope(requirement) {
+  if (requirement?.scope === true) return true;
+  const name = norm(requirement?.name).replace(/_+/g, ' ');
+  return Boolean(name) && SCOPE_NAME.test(name) && !NOT_SCOPE_NAME.test(name);
 }
 
 // After the documents are read, the judge says whether they describe the work well enough

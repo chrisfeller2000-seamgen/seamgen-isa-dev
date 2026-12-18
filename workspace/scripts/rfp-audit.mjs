@@ -175,13 +175,18 @@ function intakeDrop(drop) {
  * or the same RFP as one already scored this run. Without these, "why didn't ISA mention
  * the RFP I saw on HigherGov?" had no answer: on October 14, 53 of 240 listings were
  * dropped at intake and 2 were duplicates.
+ *
+ * `duplicateBy` names what its documents matched ("the same solicitation file") when the
+ * duplicate was only found after its listing was scored and its documents read
+ * (solicitationKeys in weekly-rfp-pursue-decision.mjs). detail is then 'documents'.
  */
-export function auditSkippedRecord({ run, listing, duplicateOf = null, inProgress = null }) {
+export function auditSkippedRecord({ run, listing, duplicateOf = null, duplicateBy = null, inProgress = null }) {
   const plain = inProgress
     ? { reason: 'in-progress', why: `A new version of "${inProgress.title}", which is already in ${inProgress.stage.label}. Not rescored; the Tuesday document check handles its documents and due date.` }
     : duplicateOf
-      ? { reason: 'duplicate', why: `Same RFP as "${duplicateOf}", which was scored instead.` }
+      ? { reason: 'duplicate', why: `Same RFP as "${duplicateOf}"${duplicateBy ? ` (${duplicateBy})` : ''}, which was scored instead.` }
       : intakeDrop(listing);
+  const late = Boolean(duplicateOf && duplicateBy);
   return {
     schemaVersion: AUDIT_SCHEMA_VERSION,
     run: { date: run.date, week: Number(run.week) || null },
@@ -197,7 +202,8 @@ export function auditSkippedRecord({ run, listing, duplicateOf = null, inProgres
       links: listing.links || {},
       listingText: listing.listingText || null,
     },
-    outcome: { tier: 'skipped', reason: plain.reason, detail: null, decision: 'Skipped before scoring', why: plain.why,
+    outcome: { tier: 'skipped', reason: plain.reason, detail: late ? 'documents' : null,
+      decision: late ? 'Skipped before the full-text score' : 'Skipped before scoring', why: plain.why,
       recommendation: null, score: null, scoreIfConfirmed: null, scoredFrom: null, need: null, budget: null,
       due: null, questionsDue: null, blockers: [], openQuestions: [] },
     listing: null,

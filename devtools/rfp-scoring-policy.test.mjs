@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { alignmentCases } from './fixtures/rfp-alignment-cases.mjs';
 import { companySources, fixturePolicies, recordedJudgment, referenceJudgment } from './fixtures/rfp-recorded-judgments.mjs';
-import { CATEGORY_BANDS, DOCUMENT_FETCH_THRESHOLD, assessProjectValue, documentEvidence, finalizeRfpScore, intakeText, scoringSources } from '../workspace/scripts/rfp-scoring-policy.mjs';
+import { CATEGORY_BANDS, DOCUMENT_FETCH_THRESHOLD, assessProjectValue, definesScope, documentEvidence,finalizeRfpScore, intakeText, scoringSources } from '../workspace/scripts/rfp-scoring-policy.mjs';
 import { createAssessmentContext } from '../workspace/scripts/rfp-deadline.mjs';
 import { createModelOutageGuard, createOpenClawJudge, describeScoringFailure, scoreRfp } from '../workspace/scripts/rfp-scoring-judgment.mjs';
 import { persistValidatedScore, readPortalCandidate, scoreCandidateFromText, shouldFetchDocuments } from '../workspace/scripts/weekly-rfp-pursue-decision.mjs';
@@ -594,6 +594,30 @@ test('a read scope scores even when an amendment, policy, diagram or requirement
   assert.ok(Number.isFinite(partial.total));
   assert.deepEqual(partial.missing_scope, ['Solution Requirements Matrix.xlsx']);
   assert.ok(partial.reasons.includes("Part of the scope wasn't read: Solution Requirements Matrix.xlsx. Confirm it before bidding."));
+});
+
+test("a requirements document is part of the scope by its name, whatever the model said", () => {
+  // December 18: Dorchester County's RFP was scored twice from the same PDFs. One answer
+  // called the missing Technical_Response_Matrix.xlsx scope, the other a referenced document.
+  const dorchester = ['Technical_Response_Matrix.xlsx', 'Dorchester County Procurement Ordinance', 'Dorchester County Procurement Policy Manual',
+    'Web Content Accessibility Guidelines Version 2.1'].map(name => ({ name, scope: false, evidence: citation, documentIds: [] }));
+  const scored = finalize(packet(), j => { j.requiredDocuments = dorchester; });
+  assert.equal(scored.recommendation, 'Strong Pursue');
+  assert.deepEqual(scored.missing_scope, ['Technical_Response_Matrix.xlsx']);
+  assert.ok(scored.reasons.includes("Part of the scope wasn't read: Technical_Response_Matrix.xlsx. Confirm it before bidding."));
+  assert.ok(scored.reasons.includes('Missing referenced document: Dorchester County Procurement Ordinance; Dorchester County Procurement Policy Manual; Web Content Accessibility Guidelines Version 2.1.'));
+
+  for (const name of ['Attachment B Statement of Work', 'Exhibit 2 - Scope of Services', 'Appendix C Functional Requirements', 'Technical Specifications.pdf',
+    'Requirements Traceability Matrix', 'Attachment D SOW']) {
+    assert.equal(definesScope({ name, scope: false }), true, name);
+  }
+  // Forms, pricing and references the November 13 cases kept as notes stay notes, and the
+  // model's own "true" is never taken away.
+  for (const name of ['Electronic Pricing Table', 'Insurance Requirements Addendum', 'Vendor Questionnaire', 'Cost Proposal Form',
+    'Technical Response Form', 'North Carolina Statewide Information Security Manual', 'Appendix B workflow diagrams', 'Technical Proposal']) {
+    assert.equal(definesScope({ name, scope: false }), false, name);
+  }
+  assert.equal(definesScope({ name: 'Attachment 4', scope: true }), true);
 });
 
 test('full-text answers must say whether the scope was read, citing a buyer document for yes', () => {
