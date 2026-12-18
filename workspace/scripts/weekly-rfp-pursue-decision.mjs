@@ -235,18 +235,18 @@ function buildRfpKey(title = '', issuer = '') {
 }
 
 // The RFP number a solicitation states near its top: "REQUEST FOR PROPOSAL\nNo. 2027-15",
-// "RFP #26-0042", "Solicitation Number: ITB-115". A bare year ("RFP 2027 Website") is not a
-// number: without "No.", "Number" or "#" the value must mix digits with a letter or a
-// separator.
+// "RFP #26-0042", "Solicitation Number: ITB-115". With "No.", "Number" or "#" any value with
+// a digit counts. Without one, it must look like a number: two or more digits and a hyphen,
+// slash or underscore ("RFP 2027-15"). That keeps out a bare year ("RFP 2027 Website"), a
+// version ("RFP v2.0") and an amount ("Bid 1.5 million"). A date is never a number.
 const RFP_NUMBER = /\b(?:request\s+for\s+(?:proposals?|qualifications|quotes?|quotations|bids?)|rfp|rfq|rfi|ifb|itb|solicitation|bid|invitation\s+(?:to|for)\s+bids?)\s*(no\.?|number|num\.?|#)?\s*[:\-–]?\s*([A-Z0-9][A-Z0-9\-–_./]*)/gi;
 
 export function solicitationNumber(text = '') {
   const head = String(text).slice(0, 4000);
   for (const match of head.matchAll(RFP_NUMBER)) {
     const value = match[2].replace(/–/g, '-').replace(/[-_./]+$/, '').toUpperCase();
-    // A date ("Solicitation: 01/15/2027") is not a number.
     if (!/\d/.test(value) || value.length < 3 || /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(value)) continue;
-    if (match[1] || /[A-Z]/.test(value) && /\d/.test(value) || /\d[-_./]\d/.test(value)) return value;
+    if (match[1] || (/[-_/]/.test(value) && (value.match(/\d/g) || []).length >= 2 && !/^V\d/.test(value))) return value;
   }
   return '';
 }
@@ -265,26 +265,34 @@ export function solicitationKeys({ manifest, documents = [], state = '', due = '
   const primary = manifest?.primary_document;
   if (!primary) return [];
   const keys = [];
-  if (primary.hash) keys.push(`file:${primary.hash}`);
   const names = [primary.local_file_name, primary.source_file_name].filter(Boolean);
   const text = documents.find(doc => names.includes(doc.file))?.text || '';
   const words = text.toLowerCase().replace(/\s+/g, ' ').trim();
-  // Short text is often a portal's templated cover page, the same for every RFP it posts.
-  if (words.length >= 2000) keys.push(`text:${crypto.createHash('sha256').update(words).digest('hex')}`);
+  // Short text is often a portal's templated cover page or instructions sheet, the same file
+  // for every RFP it posts, so neither the file nor its text identifies the RFP.
+  if (words.length >= 2000) {
+    if (primary.hash) keys.push(`file:${primary.hash}`);
+    keys.push(`text:${crypto.createHash('sha256').update(words).digest('hex')}`);
+  }
   const number = solicitationNumber(text);
+  // Only a real two-letter state: candidate.md writes a missing pop_state as "unknown", and
+  // every listing without a state would otherwise share it.
   const place = normalizeText(state).toUpperCase(), date = normalizeText(due);
-  if (number && place && /^\d{4}-\d{2}-\d{2}$/.test(date)) keys.push(`number:${place}|${date}|${number}`);
+  if (number && /^[A-Z]{2}$/.test(place) && /^\d{4}-\d{2}-\d{2}$/.test(date)) keys.push(`number:${place}|${date}|${number}`);
   return keys;
 }
 
-/** The earlier RFP these keys match (`seen`: key → title) and how, for the audit line; null when none. */
+/**
+ * The earlier RFP these keys match (`seen`: key → { title, slug }) and how, for the audit
+ * line; null when none.
+ */
 export function solicitationMatch(keys = [], seen = new Map()) {
   const key = keys.find(item => seen.has(item));
   if (!key) return null;
   const how = key.startsWith('file:') ? 'the same solicitation file'
     : key.startsWith('text:') ? 'the same solicitation text'
       : `RFP number ${key.split('|')[2]}, same due date and state`;
-  return { title: seen.get(key), how };
+  return { ...seen.get(key), how };
 }
 
 function isPrimaryRfpFile(name = '') {
@@ -1921,17 +1929,23 @@ async function main() {
 
     // The same RFP under another listing (solicitationKeys): its documents show it, so it is
     // skipped before linked files are fetched and before the full-text score, and the report
-    // has one entry. The first listing processed is the one kept.
+    // has one entry. The first listing that got a usable full-text score is the one kept: its
+    // keys are saved only then (below), so a copy whose first listing ended unscored is scored.
+    let solicitation = [];
     if (extracted?.completeness.complete) {
-      const keys = solicitationKeys({ manifest: extracted.manifest, documents: extracted.documents,
+      solicitation = solicitationKeys({ manifest: extracted.manifest, documents: extracted.documents,
         state: candidate.frontmatter?.pop_state, due: candidate.frontmatter?.due_date });
-      const same = solicitationMatch(keys, seenSolicitations);
+      const same = solicitationMatch(solicitation, seenSolicitations);
       if (same) {
-        await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: same.title, duplicateBy: same.how, listing: skippedListing() }));
+        // Its files were read, so the audit lists them, and candidate.md says why it has no
+        // score instead of looking like a listing still waiting for one.
+        await audit.append(auditSkippedRecord({ run: auditRun, duplicateOf: same.title, duplicateBy: same.how, listing: skippedListing(),
+          documents: auditDocuments('full-text', extracted.manifest, posting) }));
+        await persistCandidateState(candidatePath, { preliminary_score: preliminaryScore, final_score: null, score: null,
+          document_status: 'full-text', qualification_status: 'duplicate', status: 'duplicate', duplicate_of: same.slug });
         process.stderr.write(`[weekly-rfp] same RFP as "${same.title}" (${same.how}), not scored again: ${displayTitle}\n`);
         continue;
       }
-      for (const key of keys) seenSolicitations.set(key, title);
     }
 
     // Requirement files the RFP links to from inside its own PDFs (fetchLinkedDocuments). Only
@@ -1986,6 +2000,11 @@ async function main() {
     }
 
     const scoringBundle = await scoreCandidateFromText({ candidate, runDate, documents: extracted.documents, completeness, outage });
+    // Usable: a total, or a validated No-bid. An unscored result (model outage, rejected
+    // answer, Needs documents) leaves the RFP open for a later copy to be scored.
+    if (Number.isFinite(scoringBundle.total) || (scoringBundle.judgments && scoringBundle.recommendation === 'No-bid')) {
+      for (const key of solicitation) seenSolicitations.set(key, { title, slug });
+    }
     const documentsRead = auditDocuments('full-text', extracted.manifest, posting, linked);
     await persistValidatedScore(candidatePath, { preliminaryScore, result: scoringBundle,
       manifestPath: path.join(resourcesDir, '_document-manifest.json'), runDate });

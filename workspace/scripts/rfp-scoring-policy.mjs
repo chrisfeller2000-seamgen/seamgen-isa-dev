@@ -448,13 +448,16 @@ function requiredDocuments(judgment, sources, phase) {
 // listed twice and scored twice from the same PDFs, both missing Technical_Response_Matrix.xlsx.
 // One answer called the matrix scope ("part of the scope wasn't read", a blocker), the other
 // a referenced document (a note), so only one copy carried the warning. The name now decides
-// it: a matrix, statement or scope of work, specification or technical requirements is scope
-// whatever the model said. Forms, pricing, insurance, policies, standards, amendments and
-// diagrams are never made scope by name (the November 13 cases), and a model's "true" is
-// never taken away. OpenGov's "Response required" marker is not used: it sits on every
-// upload, including the bidder's own proposal and pricing table.
-const NOT_SCOPE_NAME = /\b(insurance|pric(e|es|ing)|cost|fees?|rate sheet|certificat\w*|affidavit|questionnaire|bond|w-?9|references?|addend(um|a)|amendments?|q ?& ?a|questions and answers|diagrams?|polic(y|ies)|manual|standards?|guidelines?|ordinance|survey|forms?)\b/i;
-const SCOPE_NAME = /\b(matri(x|ces)|statement of work|scope of (work|services)|sow|specifications?|(functional|technical|business|system|software|solution|minimum|project|service) requirements|technical response)\b/i;
+// it: a requirements or response matrix, statement or scope of work, specification or
+// technical requirements is scope whatever the model said. Only a matrix of requirements or
+// responses counts: an evaluation, scoring or RACI matrix says how bids are judged or who
+// does what, not the work. A bare "Technical Response" is OpenGov's upload slot for the
+// bidder's own proposal, so it is not scope either. Forms, pricing, insurance, policies,
+// standards, amendments and diagrams are never made scope by name (the November 13 cases),
+// and a model's "true" is never taken away. OpenGov's "Response required" marker is not
+// used: it sits on every upload, including the bidder's own proposal and pricing table.
+const NOT_SCOPE_NAME = /\b(insurance|pric(e|es|ing)|cost|fees?|rate sheet|certificat\w*|affidavit|questionnaire|bond|w-?9|references?|addend(um|a)|amendments?|q ?& ?a|questions and answers|diagrams?|polic(y|ies)|manual|standards?|guidelines?|ordinance|survey|forms?|evaluation|scoring|raci|responsibilit(y|ies))\b/i;
+const SCOPE_NAME = /\b((requirements?|response|functional|technical|specifications?)( (traceability|compliance))? matri(x|ces)|statement of work|scope of (work|services)|sow|specifications?|(functional|technical|business|system|software|solution|minimum|project|service) requirements)\b/i;
 
 /** True when a required document defines (part of) the work: the model said so, or its name does. */
 export function definesScope(requirement) {

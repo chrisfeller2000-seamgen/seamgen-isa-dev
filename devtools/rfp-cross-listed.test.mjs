@@ -11,7 +11,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 // A whole Friday run in preview mode with the portal RFP listed a second time under another
 // title and agency name (ISA_RFP_CROSS_LISTED in devtools/fixtures/weekly-run.mjs).
-async function runCrossListed(scenario) {
+async function runCrossListed(scenario, extraEnv = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'isa-cross-listed-'));
   try {
     const pipeline = path.join(root, 'RFP-pipeline');
@@ -30,7 +30,7 @@ async function runCrossListed(scenario) {
           WORKSPACE_DIR: root, HIGHERGOV_API_KEY: 'fixture-key', RFP_RUN_DATE: '2026-10-16',
           RFP_INTAKE_REPLAY: '2026-10-08:2026-10-08', RFP_DOCUMENT_FETCH_ENABLED: '1', RFP_DELIVERY: 'preview',
           NO_TELEGRAM: '1', RFP_EMAIL_TO: 'fixture@example.test', TELEGRAM_TARGET: 'fixture',
-          ISA_RFP_CROSS_LISTED: scenario,
+          ISA_RFP_CROSS_LISTED: scenario, ...extraEnv,
           PATH: path.dirname(process.execPath),
           ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
         },
@@ -45,36 +45,66 @@ async function runCrossListed(scenario) {
     const results = JSON.parse(await fs.readFile(path.join(reports, '2026-10-16.json'), 'utf8'));
     const audit = (await fs.readFile(path.join(reports, 'audit', '2026-10-16.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const portalLike = /Case Management Portal|Casework Portal/;
-    return { stderr, audit, scored: results.entries.filter(entry => portalLike.test(entry.title)),
-      duplicates: audit.filter(line => line.outcome.reason === 'duplicate' && line.outcome.detail === 'documents') };
+    const duplicates = audit.filter(line => line.outcome.reason === 'duplicate' && line.outcome.detail === 'documents');
+    const candidates = {};
+    for (const line of duplicates) {
+      candidates[line.rfp.slug] = await fs.readFile(path.join(pipeline, 'candidates', line.rfp.slug, 'candidate.md'), 'utf8');
+    }
+    return { stderr, audit, duplicates, candidates, entries: results.entries.filter(entry => portalLike.test(entry.title)),
+      scored: results.entries.filter(entry => portalLike.test(entry.title) && Number.isFinite(entry.score) && entry.scoredFrom === 'documents') };
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 }
 
 test('Friday run: the same solicitation file under another listing is scored once', async () => {
-  const { scored, duplicates, stderr } = await runCrossListed('file');
+  const { entries, scored, duplicates, candidates, stderr } = await runCrossListed('file');
+  assert.equal(entries.length, 1);
   assert.equal(scored.length, 1);
-  assert.equal(scored[0].scoredFrom, 'documents');
   assert.equal(duplicates.length, 1);
   const [copy] = duplicates;
   assert.notEqual(copy.rfp.title, scored[0].title);
   assert.equal(copy.outcome.why, `Same RFP as "${scored[0].title}" (the same solicitation file), which was scored instead.`);
   assert.equal(copy.outcome.decision, 'Skipped before the full-text score');
   assert.match(stderr, /same RFP as ".+" \(the same solicitation file\), not scored again/);
+  // The skipped copy's files were read, so the audit lists them, and candidate.md says why
+  // it has no score and which RFP was scored instead.
+  assert.equal(copy.documents.status, 'full-text');
+  assert.deepEqual(copy.documents.files.map(file => [file.name, file.read]),
+    [['Synthetic RFP Solicitation.txt', true], ['Statement of Work Requirements.txt', true]]);
+  const state = candidates[copy.rfp.slug];
+  assert.match(state, /^qualification_status: "?duplicate"?$/m);
+  assert.match(state, new RegExp(`^duplicate_of: "?${scored[0].slug}"?$`, 'm'));
+});
+
+test('Friday run: a short file shared by two listings (a portal cover sheet) does not make them one RFP', async () => {
+  const { entries, duplicates } = await runCrossListed('cover');
+  assert.equal(entries.length, 2);
+  assert.equal(duplicates.length, 0);
 });
 
 test('Friday run: two solicitation files stating the same RFP number, due date and state are one RFP', async () => {
-  const { scored, duplicates } = await runCrossListed('number');
-  assert.equal(scored.length, 1);
+  const { entries, duplicates } = await runCrossListed('number');
+  assert.equal(entries.length, 1);
   assert.equal(duplicates.length, 1);
   assert.match(duplicates[0].outcome.why, /\(RFP number 2026-77, same due date and state\)/);
 });
 
-test('Friday run: the same RFP number due on another date is a different RFP', async () => {
-  const { scored, duplicates } = await runCrossListed('other-due');
-  assert.equal(scored.length, 2);
+test('Friday run: the same RFP number is a different RFP on another due date, or when no state is known', async () => {
+  for (const scenario of ['other-due', 'no-state']) {
+    const { entries, duplicates } = await runCrossListed(scenario);
+    assert.equal(entries.length, 2, scenario);
+    assert.equal(duplicates.length, 0, scenario);
+  }
+});
+
+test('Friday run: a copy is scored when the first listing of the same RFP ended unscored', async () => {
+  // Candidates are read in folder order, so the casework listing comes first; its full-text
+  // answer is rejected, and the portal listing must still be scored rather than skipped.
+  const { entries, scored, duplicates } = await runCrossListed('file', { ISA_RFP_FIXTURE_FULLTEXT_REJECT: 'casework' });
   assert.equal(duplicates.length, 0);
+  assert.equal(entries.length, 2);
+  assert.deepEqual(scored.map(entry => entry.title), ['Synthetic Case Management Portal']);
 });
 
 test('the RFP number is read from the top of the solicitation, and a bare year is not one', () => {
@@ -84,20 +114,31 @@ test('the RFP number is read from the top of the solicitation, and a bare year i
   assert.equal(solicitationNumber('RFP 2027 Website Redesign. Bidders must register.'), '');
   assert.equal(solicitationNumber('Request for Proposals for a new website'), '');
   assert.equal(solicitationNumber('Solicitation: 01/15/2027. Bid No. 2027-03-B'), '2027-03-B');
+  assert.equal(solicitationNumber('RFP 2027-15 Countywide Website Redesign'), '2027-15');
+  // A version or an amount is not a number.
+  assert.equal(solicitationNumber('RFP v2.0 for website hosting'), '');
+  assert.equal(solicitationNumber('Bid 1.5 million in improvements'), '');
+  assert.equal(solicitationNumber('RFP V2-1 draft'), '');
   assert.equal(solicitationNumber(`${'x '.repeat(2500)}RFP No. 99-1`), '');
 });
 
-test('solicitation keys need a solicitation, and a number only counts with its state and due date', () => {
+test('solicitation keys need a solicitation, and a number only counts with a real state and a due date', () => {
   const primary = { local_file_name: 'rfp.pdf', hash: 'abc' };
   const documents = [{ file: 'rfp.pdf', text: 'REQUEST FOR PROPOSAL\nNo. 2027-15' }];
   assert.deepEqual(solicitationKeys({ manifest: {}, documents }), []);
+  // Short text: neither the file nor its text identifies the RFP, only the stated number does.
   assert.deepEqual(solicitationKeys({ manifest: { primary_document: primary }, documents, state: 'sc', due: '2027-02-04' }),
-    ['file:abc', 'number:SC|2027-02-04|2027-15']);
-  assert.deepEqual(solicitationKeys({ manifest: { primary_document: primary }, documents, state: '', due: '2027-02-04' }), ['file:abc']);
-  // Long text gets its own key, so a re-saved copy of the same PDF still matches.
+    ['number:SC|2027-02-04|2027-15']);
+  // candidate.md writes a missing pop_state as "unknown".
+  for (const state of ['', 'unknown', 'South Carolina']) {
+    assert.deepEqual(solicitationKeys({ manifest: { primary_document: primary }, documents, state, due: '2027-02-04' }), [], state);
+  }
+  // Long text gets a file key and a text key, so a re-saved copy of the same PDF still matches.
   const long = 'Scope of services. '.repeat(200);
   const a = solicitationKeys({ manifest: { primary_document: { local_file_name: 'a.pdf', hash: '1' } }, documents: [{ file: 'a.pdf', text: long }] });
+  assert.equal(a[0], 'file:1');
   const b = solicitationKeys({ manifest: { primary_document: { local_file_name: 'b.pdf', hash: '2' } }, documents: [{ file: 'b.pdf', text: `  ${long.toUpperCase()}` }] });
-  assert.deepEqual(solicitationMatch(b, new Map(a.map(key => [key, 'First']))), { title: 'First', how: 'the same solicitation text' });
-  assert.equal(solicitationMatch(['file:zzz'], new Map([['file:abc', 'First']])), null);
+  const first = { title: 'First', slug: 'first' };
+  assert.deepEqual(solicitationMatch(b, new Map(a.map(key => [key, first]))), { title: 'First', slug: 'first', how: 'the same solicitation text' });
+  assert.equal(solicitationMatch(['file:zzz'], new Map([['file:abc', first]])), null);
 });

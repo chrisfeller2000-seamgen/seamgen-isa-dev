@@ -178,9 +178,10 @@ function intakeDrop(drop) {
  *
  * `duplicateBy` names what its documents matched ("the same solicitation file") when the
  * duplicate was only found after its listing was scored and its documents read
- * (solicitationKeys in weekly-rfp-pursue-decision.mjs). detail is then 'documents'.
+ * (solicitationKeys in weekly-rfp-pursue-decision.mjs). detail is then 'documents', and
+ * `documents` (auditDocuments) lists the files that were read.
  */
-export function auditSkippedRecord({ run, listing, duplicateOf = null, duplicateBy = null, inProgress = null }) {
+export function auditSkippedRecord({ run, listing, duplicateOf = null, duplicateBy = null, inProgress = null, documents = null }) {
   const plain = inProgress
     ? { reason: 'in-progress', why: `A new version of "${inProgress.title}", which is already in ${inProgress.stage.label}. Not rescored; the Tuesday document check handles its documents and due date.` }
     : duplicateOf
@@ -207,7 +208,7 @@ export function auditSkippedRecord({ run, listing, duplicateOf = null, duplicate
       recommendation: null, score: null, scoreIfConfirmed: null, scoredFrom: null, need: null, budget: null,
       due: null, questionsDue: null, blockers: [], openQuestions: [] },
     listing: null,
-    documents: null,
+    documents: documents || null,
     fullText: null,
   };
 }

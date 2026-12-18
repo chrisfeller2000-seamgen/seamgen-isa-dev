@@ -8,8 +8,14 @@ await installRecordedJudge();
 // change that with ISA_RFP_FIXTURE_GATE2_FAIL (slug words, comma-separated, '' for none),
 // and ISA_RFP_FIXTURE_NO_MODEL=1 fails any scoring call, to prove a step makes none.
 const gate2Fail = (process.env.ISA_RFP_FIXTURE_GATE2_FAIL ?? 'renewal').split(',').filter(Boolean);
+// ISA_RFP_FIXTURE_FULLTEXT_REJECT (a slug word): the full-text answer for that RFP is not JSON,
+// so it is rejected, retried once and left unscored. Its listing score is unaffected.
+const fullTextReject = process.env.ISA_RFP_FIXTURE_FULLTEXT_REJECT || '';
 globalThis[Symbol.for('isa.rfp.testJudge')] = async ({ input, prompt }) => {
   if (process.env.ISA_RFP_FIXTURE_NO_MODEL === '1') throw new Error('This step must not call the model.');
+  if (fullTextReject && input.phase === 'full-text' && input.candidate.slug.includes(fullTextReject)) {
+    return { text: 'not a judgment', model: 'synthetic-recorded-judgment' };
+  }
   const choice = gate2Fail.some(word => input.candidate.slug.includes(word)) ? { gate2: false } : {};
   // The recorded judgment cites the whole candidate body; cite the listing's summary line,
   // which the scorer is given (intake writes the file with CRLF line endings).
@@ -50,24 +56,27 @@ const LISTINGS = [
 
 // ISA_RFP_CROSS_LISTED: the portal RFP listed a second time from another source, under a
 // reworded title and another agency name (Dorchester County, December 18), so the agency and
-// title check can't see it. 'file': HigherGov serves the same solicitation file. 'number': each
-// listing's solicitation is a different file stating the same RFP number. 'other-due': the
-// same number, but the second listing is due on another date, so it is a different RFP.
+// title check can't see it. 'file': HigherGov serves the same full solicitation file.
+// 'cover': the same short file (a portal's templated cover sheet), which identifies nothing.
+// 'number': each listing's solicitation is a different file stating the same RFP number.
+// 'other-due': the same number, but the second listing is due on another date. 'no-state':
+// the same number and due date, but neither listing names a state.
 const CROSS_LISTED = process.env.ISA_RFP_CROSS_LISTED || '';
+const STATE = CROSS_LISTED === 'no-state' ? undefined : 'CA';
 if (CROSS_LISTED) {
-  for (const listing of LISTINGS) listing.pop_state = 'CA';
+  for (const listing of LISTINGS) listing.pop_state = STATE;
   LISTINGS.push({
     version_key: 'fixture-casework-v1', opp_key: 'fixture-casework', title: 'Casework Portal Replacement and Hosting',
     agency: { agency_name: 'Example Public Agency Records Division' }, captured_date: '2026-10-08',
-    due_date: CROSS_LISTED === 'other-due' ? '2026-12-14' : '2026-11-30', val_est_low: '180000', pop_state: 'CA',
+    due_date: CROSS_LISTED === 'other-due' ? '2026-12-14' : '2026-11-30', val_est_low: '180000', pop_state: STATE,
     ai_summary: 'The agency wants a custom case management portal with data migration, API integration, accessibility, workflow design, and implementation services.',
     path: 'https://example.test/synthetic-casework', source_path: 'https://example.test/state-bid-board',
     document_path: 'https://www.highergov.com/api-external/document/?api_key=fixture-key&related_key=fixture-casework-documents',
   });
 }
-const solicitationPath = relatedKey => (CROSS_LISTED === 'number' || CROSS_LISTED === 'other-due')
+const solicitationPath = relatedKey => (['number', 'other-due', 'no-state'].includes(CROSS_LISTED)
   ? (relatedKey === 'fixture-casework-documents' ? '/numbered-b.txt' : '/numbered-a.txt')
-  : '/solicitation.txt';
+  : CROSS_LISTED === 'file' ? '/long-solicitation.txt' : '/solicitation.txt');
 
 // ISA_RFP_POSTING_SCENARIO: HigherGov has no documents for the portal listing, and its agency
 // posting (example.test) has them ('found'), lists another RFP's file ('unmatched'), or is
@@ -105,6 +114,12 @@ Proposals are due November 30, 2026. The estimated project value is $180,000.
 `,
   '/requirements.txt': `Statement of Work and Evaluation Criteria
 The solution must support role-based access, audit logs, reporting, API integration, and WCAG accessibility.
+`,
+  // Over 2,000 characters, so its file and text identify the RFP (solicitationKeys).
+  '/long-solicitation.txt': `Request for Proposal: Synthetic Case Management Portal
+The agency seeks a custom-built, accessible case management portal with a secure data migration and API integration.
+Proposals are due November 30, 2026. The estimated project value is $180,000.
+${Array.from({ length: 24 }, (_, n) => `Section ${n + 1}. The portal must support caseworkers with intake, scheduling, document capture and reporting.`).join('\n')}
 `,
   '/numbered-a.txt': `REQUEST FOR PROPOSAL
 No. 2026-77

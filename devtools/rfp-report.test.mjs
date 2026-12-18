@@ -222,6 +222,13 @@ test('a scored RFP missing part of its scope says so first, with the RFP text th
   const whole = reportEntry({ candidate: candidate('whole'), preliminary: preliminary(70), final: result({ recommendation: 'Strong Pursue', total: 80,
     judgment: { requiredDocuments: [form] } }) });
   assert.ok(whole.blockers.every(blocker => !/scope/.test(blocker.text)));
+  // The quote comes from the missing entry, even when the model called it scope: false (the
+  // policy decides, definesScope) and a supplied entry of the same name is listed first.
+  const supplied = { ...matrix, documentIds: ['doc-2'], evidence: [{ sourceId: 'doc-2', quote: 'Solution Requirements Matrix (draft) attached.' }] };
+  const named = reportEntry({ candidate: candidate('named'), preliminary: preliminary(70), final: result({ recommendation: 'Strong Pursue', total: 80,
+    judgment: { requiredDocuments: [supplied, { ...matrix, scope: false }] },
+    extra: { missing_scope: ['Solution Requirements Matrix.xlsx'] } }) });
+  assert.equal(named.blockers[0].quote, 'Complete the Solution Requirements Matrix.xlsx in Attachment C.');
 });
 
 test('a blocker keeps the requirement when the gap only points back to it', () => {

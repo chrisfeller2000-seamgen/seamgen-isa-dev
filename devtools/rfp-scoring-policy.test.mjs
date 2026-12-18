@@ -608,15 +608,17 @@ test("a requirements document is part of the scope by its name, whatever the mod
   assert.ok(scored.reasons.includes('Missing referenced document: Dorchester County Procurement Ordinance; Dorchester County Procurement Policy Manual; Web Content Accessibility Guidelines Version 2.1.'));
 
   for (const name of ['Attachment B Statement of Work', 'Exhibit 2 - Scope of Services', 'Appendix C Functional Requirements', 'Technical Specifications.pdf',
-    'Requirements Traceability Matrix', 'Attachment D SOW',
+    'Requirements Traceability Matrix', 'Attachment D SOW', 'Solution Requirements Matrix.xlsx', 'Requirements Compliance Matrix',
     // Kept as scope on December 18, after a December 11 replay turned this one up.
     'Appendix E — Minimum Requirements']) {
     assert.equal(definesScope({ name, scope: false }), true, name);
   }
   // Forms, pricing and references the November 13 cases kept as notes stay notes, and the
-  // model's own "true" is never taken away.
+  // model's own "true" is never taken away. A matrix of how bids are judged or who does what
+  // isn't the work, and a bare "Technical Response" is OpenGov's slot for the bidder's proposal.
   for (const name of ['Electronic Pricing Table', 'Insurance Requirements Addendum', 'Vendor Questionnaire', 'Cost Proposal Form',
-    'Technical Response Form', 'North Carolina Statewide Information Security Manual', 'Appendix B workflow diagrams', 'Technical Proposal']) {
+    'Technical Response Form', 'North Carolina Statewide Information Security Manual', 'Appendix B workflow diagrams', 'Technical Proposal',
+    'Evaluation Scoring Matrix', 'RACI Matrix', 'Responsibility Matrix', 'Compliance Matrix', 'Technical Response']) {
     assert.equal(definesScope({ name, scope: false }), false, name);
   }
   assert.equal(definesScope({ name: 'Attachment 4', scope: true }), true);
