@@ -608,7 +608,9 @@ test("a requirements document is part of the scope by its name, whatever the mod
   assert.ok(scored.reasons.includes('Missing referenced document: Dorchester County Procurement Ordinance; Dorchester County Procurement Policy Manual; Web Content Accessibility Guidelines Version 2.1.'));
 
   for (const name of ['Attachment B Statement of Work', 'Exhibit 2 - Scope of Services', 'Appendix C Functional Requirements', 'Technical Specifications.pdf',
-    'Requirements Traceability Matrix', 'Attachment D SOW']) {
+    'Requirements Traceability Matrix', 'Attachment D SOW',
+    // Kept as scope on December 18, after a December 11 replay turned this one up.
+    'Appendix E — Minimum Requirements']) {
     assert.equal(definesScope({ name, scope: false }), true, name);
   }
   // Forms, pricing and references the November 13 cases kept as notes stay notes, and the
