@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assertSafeConfig, makeSafeConfig, nodeBinaryPackage, parseChatArgs, resolveLocalRoot } from './local-isa.mjs';
+import { allowedModels, assertSafeConfig, defaultModel, makeSafeConfig, nodeBinaryPackage, parseChatArgs, resolveLocalRoot, withModel } from './local-isa.mjs';
 
 test('local chat starts a new session each run unless one is named', () => {
   assert.deepEqual(parseChatArgs(['Hello', 'Isa'], 1797000000000), { sessionKey: 'agent:main:isa-local-chat-1797000000000', message: 'Hello Isa' });
@@ -56,9 +56,35 @@ test('unsafe local ISA settings are rejected', () => {
     config => { config.channels.telegram = {}; },
     config => { config.auth.order.openai = ['openai:other']; },
     config => { config.agents.defaults.models['openai/gpt-5.4-mini'].agentRuntime.id = 'codex'; },
+    config => { config.agents.defaults.model.primary = 'openai/gpt-6.1-sol'; },
+    config => { config.agents.defaults.model = { primary: 'openai/gpt-6-luna' }; config.agents.defaults.models = { 'openai/gpt-6-luna': { agentRuntime: { id: 'openclaw' } } }; },
+    config => { config.agents.defaults.model.fallbacks = ['openai/gpt-6.1-sol']; },
+    config => { config.agents.defaults.models['openai/gpt-6.1-sol'] = { agentRuntime: { id: 'openclaw' } }; },
+    config => { delete config.agents.defaults.model; },
   ]) {
     const config = makeSafeConfig('test-token');
     change(config);
     assert.throws(() => assertSafeConfig(config));
   }
+});
+
+test('local ISA defaults to the cheap model and switches only to an allowed one', () => {
+  assert.equal(defaultModel, 'openai/gpt-5.4-mini');
+  assert.deepEqual(allowedModels, ['openai/gpt-5.4-mini', 'openai/gpt-6.1-sol']);
+  const config = makeSafeConfig('test-token');
+  assert.equal(config.agents.defaults.model.primary, 'openai/gpt-5.4-mini');
+
+  const sol = withModel(config, 'openai/gpt-6.1-sol');
+  assert.deepEqual(sol.agents.defaults.model, { primary: 'openai/gpt-6.1-sol' });
+  assert.deepEqual(Object.keys(sol.agents.defaults.models), ['openai/gpt-6.1-sol']);
+  assert.equal(sol.agents.defaults.models['openai/gpt-6.1-sol'].agentRuntime.id, 'openclaw');
+  assert.equal(sol.gateway.auth.token, 'test-token');
+  assert.equal(config.agents.defaults.model.primary, 'openai/gpt-5.4-mini', 'the original config is not changed');
+  assert.deepEqual(withModel(sol, 'openai/gpt-5.4-mini'), config);
+
+  assert.throws(() => withModel(config, 'openai/gpt-6-luna'), /Choose one of/);
+  assert.throws(() => withModel(config, undefined), /Choose one of/);
+  const unsafe = makeSafeConfig('test-token');
+  unsafe.cron.enabled = true;
+  assert.throws(() => withModel(unsafe, 'openai/gpt-6.1-sol'), /scheduled jobs/);
 });
