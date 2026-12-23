@@ -33,6 +33,12 @@ const authPlanPath = path.join(repoRoot, 'devtools', 'openai-auth-ref-plan.json'
 const nodeVersion = '24.18.0';
 const openclawVersion = '2026.9.4';
 const gatewayPort = 19001;
+// Local chat bills the linked key's project. gpt-5.4-mini is the cheap default;
+// gpt-6.1-sol is the live VM's primary model (checked December 23, 2026) for
+// developers who opt in with local:model. Only these two are accepted, and no
+// fallbacks are configured, so a failed call never moves to another model.
+const defaultModel = 'openai/gpt-5.4-mini';
+const allowedModels = [defaultModel, 'openai/gpt-6.1-sol'];
 // The npm `node` package fetches this binary package from an install script, and
 // npm 12 blocks install scripts by default. Installing the binary package directly
 // needs no script. The names follow node-bin-setup, which the `node` package uses.
@@ -157,10 +163,12 @@ function assertSafeConfig(config) {
   if (config.agents?.defaults?.workspace !== workspace || config.agents?.defaults?.skipBootstrap !== true) {
     throw new Error('Local agent must use its isolated workspace without bootstrap writes.');
   }
-  if (config.agents?.defaults?.model?.primary !== 'openai/gpt-5.4-mini') {
-    throw new Error('Local agent must use the expected development model.');
+  const model = config.agents?.defaults?.model;
+  if (!allowedModels.includes(model?.primary) || Object.keys(model).some(key => key !== 'primary')) {
+    throw new Error(`Local agent must use one development model (${allowedModels.join(' or ')}) with no fallbacks.`);
   }
-  if (config.agents?.defaults?.models?.['openai/gpt-5.4-mini']?.agentRuntime?.id !== 'openclaw') {
+  const models = config.agents.defaults.models || {};
+  if (JSON.stringify(Object.keys(models)) !== JSON.stringify([model.primary]) || models[model.primary]?.agentRuntime?.id !== 'openclaw') {
     throw new Error('Local agent must use the API-key-compatible OpenClaw runtime.');
   }
   if (config.tools?.profile !== 'minimal' || !config.tools?.deny?.includes('gateway')) {
@@ -175,7 +183,14 @@ function assertSafeConfig(config) {
   }
 }
 
-function makeSafeConfig(token) {
+function modelSettings(model) {
+  return {
+    model: { primary: model },
+    models: { [model]: { agentRuntime: { id: 'openclaw' } } },
+  };
+}
+
+function makeSafeConfig(token, model = defaultModel) {
   return {
     gateway: {
       mode: 'local', bind: 'loopback', port: gatewayPort,
@@ -185,8 +200,7 @@ function makeSafeConfig(token) {
     logging: { file: path.join(stateRoot, 'gateway.log') },
     agents: { defaults: {
       workspace, skipBootstrap: true,
-      model: { primary: 'openai/gpt-5.4-mini' },
-      models: { 'openai/gpt-5.4-mini': { agentRuntime: { id: 'openclaw' } } },
+      ...modelSettings(model),
       heartbeat: { every: '0m' },
     } },
     tools: { profile: 'minimal', deny: ['gateway'] },
@@ -207,6 +221,27 @@ async function setupConfig() {
   const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
   assertSafeConfig(config);
   return config;
+}
+
+// Changes only the model fields of a config that already passed the safety
+// check, then checks the result again before it is written.
+function withModel(config, model) {
+  if (!allowedModels.includes(model)) throw new Error(`Choose one of: ${allowedModels.join(', ')}.`);
+  const next = structuredClone(config);
+  Object.assign(next.agents.defaults, modelSettings(model));
+  assertSafeConfig(next);
+  return next;
+}
+
+async function chooseModel() {
+  const config = await setupConfig();
+  const model = process.argv[3];
+  if (!model) {
+    console.log(`Local model: ${config.agents.defaults.model.primary}. Allowed: ${allowedModels.join(', ')}.`);
+    return;
+  }
+  await fs.writeFile(configPath, `${JSON.stringify(withModel(config, model), null, 2)}\n`, { mode: 0o600 });
+  console.log(`Local model set to ${model}. Restart npm run local:start for it to take effect. Calls are billed to the linked key's project.`);
 }
 
 // Each local:chat starts a new OpenClaw session unless --session names one to
@@ -284,10 +319,11 @@ async function linkedKey() {
 }
 
 async function main() {
-  if (!['setup', 'sync', 'start', 'health', 'version', 'link-key', 'chat'].includes(command)) {
-    throw new Error('Use setup, sync, start, health, version, link-key, or chat. Start runs in the foreground; no service is installed.');
+  if (!['setup', 'sync', 'start', 'health', 'version', 'link-key', 'model', 'chat'].includes(command)) {
+    throw new Error('Use setup, sync, start, health, version, link-key, model, or chat. Start runs in the foreground; no service is installed.');
   }
   if (command === 'link-key') { await linkKey(); return; }
+  if (command === 'model') { await chooseModel(); return; }
   if (command === 'setup' || command === 'start' || command === 'version') await installRuntime();
   if (command === 'setup' || command === 'sync' || command === 'start') {
     const count = await syncSource();
@@ -296,7 +332,8 @@ async function main() {
     console.log(`Local runtime directory: ${localRoot}`);
   }
   if (command === 'start') {
-    console.log(`Starting local OpenClaw ${openclawVersion} on 127.0.0.1:${gatewayPort}. Press Ctrl-C to stop.`);
+    const { agents } = await setupConfig();
+    console.log(`Starting local OpenClaw ${openclawVersion} on 127.0.0.1:${gatewayPort} with ${agents.defaults.model.primary}. Press Ctrl-C to stop.`);
     const env = { ...isolatedEnvironment(), OPENAI_API_KEY: await linkedKey() };
     await run(nodePath, [openclawPath, 'gateway', 'run'], { env, cwd: stateRoot, allowInterrupt: true });
   } else if (command === 'health') {
@@ -316,4 +353,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try { await main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
 
-export { assertSafeConfig, makeSafeConfig, nodeBinaryPackage, parseChatArgs, resolveLocalRoot };
+export { allowedModels, assertSafeConfig, defaultModel, makeSafeConfig, nodeBinaryPackage, parseChatArgs, resolveLocalRoot, withModel };
